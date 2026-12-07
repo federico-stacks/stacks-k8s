@@ -12,7 +12,7 @@ the whole workflow, from a source network with imported keys to a restore.
 Capture **stops the source network**. `Stopped` is terminal, so capture a network you
 no longer need running. If the export fails after the stop, rerun the same request
 with `"resume": true` and an empty output directory: it exports again from the tips
-the first run recorded.
+and actor images the first run recorded.
 
 ```bash
 GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > report.json
@@ -61,11 +61,20 @@ GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > report.jso
    Stacks node is refreshed twice in a row with the same tips, and the nodes of each
    chain agree. Records of removed Bitcoin nodes are skipped.
    It records the Bitcoin and Stacks tips from these status observations.
-4. Sets `spec.operation: Stopped` and waits for phase `Stopped`. The same patch records
-   the tips in the network's `snapshot.stacks.org/capture` annotation, for a resume.
-   Actor volumes stay. It then re-reads the actor images and refuses to export if one
-   changed during the capture: the manifest would name the wrong writer of the data.
-5. For each actor volume, creates a Pod with the actor's resource bounds and tolerations
+4. Reads the network and its cohort again and repeats every check of step 1, since
+   participants can join and policies change while capture waits. It also requires
+   each frozen miner wallet to be ready with a mature output (a restore waits for one
+   before its first block), and each archived actor to run its admitted policy
+   (`WorkloadReady`), which makes its admitted image the writer of its data. A refusal
+   here leaves the network `Paused`.
+5. Sets `spec.operation: Stopped` with a JSON patch that applies only if the network's
+   UID, generation and `Paused` operation are those just verified, and waits for phase
+   `Stopped`. The same patch records the tips and each actor's image in the network's
+   `snapshot.stacks.org/capture` annotation, for a resume. Actor volumes stay. It then
+   re-reads the actor images: if one changed between the check and the stop, its Pod
+   may have rolled first, so the record is marked unverified and the export refused,
+   then and on any resume.
+6. For each actor volume, creates a Pod with the actor's resource bounds and tolerations
    that mounts it read-only and streams `tar` out of it over `exec`. Locally, it gzips
    the stream, computes its sha256 and drops:
    - the root entry;
@@ -77,11 +86,12 @@ GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > report.jso
    It refuses links, devices and members outside the data root, and a stream that ends
    without tar's end-of-archive marker. A failed tar ends the stream at once with its
    error; a partial archive is deleted.
-6. Writes `snapshot.yaml` and `Dockerfile`, and prints a report with the tips, archive
+7. Writes `snapshot.yaml` and `Dockerfile`, and prints a report with the tips, archive
    checksums and step times. None of them contains keys.
 
-With `resume`, capture requires a `Stopped` network carrying the recorded tips, skips
-steps 2 to 4, and exports into the new output directory. A failure before the stop
+With `resume`, capture requires a `Stopped` network carrying a verified record, skips
+steps 2 to 5, and exports into the new output directory with the images the record
+names as each archive's writer, not the current admission. A failure before the stop
 leaves the network `Paused`; set it back to `Running` to keep using it.
 
 Only the initial cohort is captured. Participants that joined later are not part of the
@@ -142,7 +152,7 @@ rules:
     resources: [stacksaccounts]
     verbs: [get]
   - apiGroups: [bitcoin.stacks.org]
-    resources: [bitcoinexecutions]
+    resources: [bitcoinexecutions, bitcoininitializations]
     verbs: [get]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]

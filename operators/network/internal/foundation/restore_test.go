@@ -30,6 +30,12 @@ func accountRef(address string) *common.NameRef { return &common.NameRef{Name: "
 // restoreFixture returns a cohort and the snapshot its own projection would produce.
 func restoreFixture() (map[string]restoreMember, *api.StacksChainstateSnapshot) {
 	image := func(name string) common.ActorFields { return common.ActorFields{Image: ptr.To(name)} }
+	registry := &stacks.RegistryInitialization{
+		Mode:                   "ExplicitTestRegistry",
+		SignerAccountRefs:      []common.NameRef{*accountRef("ST6F"), *accountRef("ST7G")},
+		AggregateKeyAccountRef: *accountRef("ST8H"),
+		Threshold:              2,
+	}
 	cohort := map[string]restoreMember{
 		"btc-01": {
 			requirement:   api.BootstrapRequirement{Kind: api.ParticipantBitcoinNode},
@@ -61,18 +67,20 @@ func restoreFixture() (map[string]restoreMember, *api.StacksChainstateSnapshot) 
 			}},
 		},
 		"sbtc": {
+			// Freeze copies the admitted registry into the requirement.
 			requirement: api.BootstrapRequirement{
-				Kind:     api.ParticipantStacksContractSet,
-				Accounts: []api.PublicAccount{account("ST5E"), account("ST6F"), account("ST7G"), account("ST8H")},
+				Kind: api.ParticipantStacksContractSet,
+				Accounts: []api.PublicAccount{
+					account("ST5E"),
+					account("ST6F"),
+					account("ST7G"),
+					account("ST8H"),
+				},
+				RegistryInitialization: registry.DeepCopy(),
 			},
 			configuration: api.Configuration{StacksContractSet: &stacks.StacksContractSetSpec{
 				DeployerAccountRef: accountRef("ST5E"),
-				Initialization: &stacks.RegistryInitialization{
-					Mode:                   "ExplicitTestRegistry",
-					SignerAccountRefs:      []common.NameRef{*accountRef("ST6F"), *accountRef("ST7G")},
-					AggregateKeyAccountRef: *accountRef("ST8H"),
-					Threshold:              2,
-				},
+				Initialization:     registry.DeepCopy(),
 			}},
 		},
 		"traffic": {
@@ -234,8 +242,8 @@ func TestValidateRestoreReportsEveryDifference(t *testing.T) {
 		"registry": {
 			func(c map[string]restoreMember, _ *api.StacksChainstateSnapshot) {
 				m := c["sbtc"]
-				m.configuration.StacksContractSet = m.configuration.StacksContractSet.DeepCopy()
-				m.configuration.StacksContractSet.Initialization.Threshold = 1
+				m.requirement.RegistryInitialization = m.requirement.RegistryInitialization.DeepCopy()
+				m.requirement.RegistryInitialization.Threshold = 1
 				c["sbtc"] = m
 			},
 			"sbtc registry threshold differs",
@@ -245,8 +253,8 @@ func TestValidateRestoreReportsEveryDifference(t *testing.T) {
 		"swapped registry signers": {
 			func(c map[string]restoreMember, _ *api.StacksChainstateSnapshot) {
 				m := c["sbtc"]
-				m.configuration.StacksContractSet = m.configuration.StacksContractSet.DeepCopy()
-				refs := m.configuration.StacksContractSet.Initialization.SignerAccountRefs
+				m.requirement.RegistryInitialization = m.requirement.RegistryInitialization.DeepCopy()
+				refs := m.requirement.RegistryInitialization.SignerAccountRefs
 				refs[0], refs[1] = refs[1], refs[0]
 				c["sbtc"] = m
 			},

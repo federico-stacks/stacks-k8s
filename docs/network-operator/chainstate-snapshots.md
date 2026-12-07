@@ -77,7 +77,10 @@ GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > capture-re
 ```
 
 The output directory receives one archive per Bitcoin node, Stacks node and signer,
-`snapshot.yaml` and a `Dockerfile`. If the export fails after the stop, rerun with
+`snapshot.yaml` and a `Dockerfile`. Once the chain is still, capture checks the network
+again before the stop: it refuses, leaving the source `Paused`, if a participant joined
+or changed while it waited, an actor does not yet run its admitted policy, or a miner
+wallet has no mature output. If the export fails after the stop, rerun with
 `"resume": true` and an empty output directory. Capture takes about 100 seconds for the
 minimal cohort; the archives total about 8 MB. The tool README lists the request fields
 and the RBAC for a non-admin caller.

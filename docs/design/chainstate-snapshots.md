@@ -50,7 +50,10 @@ credentials; the operator gains no permissions.
 a snapshot usually is. The refresh block is always mined, so restore does not
 depend on the snapshot's age. The scheduler recognizes it by its accounted
 receipt, not by height, so a retried preparation never mines twice; two
-unanswered offers report `RestoreRefreshUnacknowledged`.
+unanswered offers report `RestoreRefreshUnacknowledged`. Accounting the receipt
+records the block hash in `status.refreshBlockHash`, and `preparedAt` requires the
+converged tip to be that block: a later wallet operation can replace the receipt
+before the nodes report the new tip.
 
 **Fail-closed reads.** Restored preparation reads the restore facts from the
 exact frozen genesis binding. If the genesis cannot be established it blocks,
@@ -115,9 +118,16 @@ nodes can be added to any of them.
 ## Capture
 
 Capture requires an `Initialized` network and stops it, since `Stopped` is
-terminal: pause, wait until every Bitcoin and Stacks tip is still, stop (recording
-the tips in an annotation for a resumed export), then export each actor volume
-through a read-only, unprivileged Pod. Only the initial cohort is captured. The
+terminal: pause, wait until every Bitcoin and Stacks tip is still, read the network
+and cohort again and repeat every check, then stop with a JSON patch conditional on
+the verified UID, generation and `Paused` operation, and export each actor volume
+through a read-only, unprivileged Pod. The stop records the tips and each actor's
+writer image in an annotation; a resumed export uses that record, and refuses it if
+an image changed between the check and the stop. The writer is the admitted image
+of an actor that reports `WorkloadReady` under its admitted policy. Capture also
+requires a mature output on every frozen miner wallet, which a restore needs before
+its first block. Only the initial cohort is captured. The contract set's registry is
+taken from the frozen requirement, which is what the chain holds. The
 export rejects links, devices, paths outside the data root and streams that end
 before tar's end-of-archive marker. See the
 [tool README](../../tools/stacks-snapshot/README.md) for the request, steps and RBAC.

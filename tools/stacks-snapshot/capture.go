@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -50,9 +48,9 @@ type step struct {
 	At   time.Time `json:"at"`
 }
 
-// capture checks the network, pauses it until its chain is still, stops it while recording the
-// tips, exports every actor volume and writes the snapshot manifest. With resume, it exports a
-// network an earlier capture already stopped, using the tips that capture recorded.
+// capture checks the network, pauses it until its chain is still, checks it again and stops it
+// while recording what it verified, exports every actor volume and writes the snapshot manifest.
+// With resume, it exports a network an earlier capture already stopped, using that capture's record.
 func capture(ctx context.Context, c *cluster, r request, progress func(string)) (report, error) {
 	out := report{NetworkUID: r.NetworkUID, Snapshot: r.Snapshot}
 	mark := func(name, detail string) {
@@ -67,15 +65,15 @@ func capture(ctx context.Context, c *cluster, r request, progress func(string)) 
 	if err = prepareOutput(r.Output); err != nil {
 		return out, err
 	}
+	var record stopRecord
 	if r.Resume {
-		tips, err := checkResumable(root)
-		if err != nil {
+		if record, err = checkResumable(root); err != nil {
 			return out, err
 		}
 		if err = c.waitPhase(ctx, r.NetworkUID, r.Network, api.NetworkPhaseStopped); err != nil {
 			return out, err
 		}
-		out.Bitcoin, out.Stacks = tips.Bitcoin, tips.Stacks
+		out.Bitcoin, out.Stacks = record.Bitcoin, record.Stacks
 		mark("resumed", fmt.Sprintf("network %s was stopped by an earlier capture at Bitcoin %d, Stacks %d",
 			r.Network, out.Bitcoin.Height, out.Stacks.Height))
 	} else if err = checkCapturable(root); err != nil {
@@ -92,7 +90,12 @@ func capture(ctx context.Context, c *cluster, r request, progress func(string)) 
 	if err = c.fundedKeysImported(ctx, root); err != nil {
 		return out, err
 	}
-	if !r.Resume {
+	if r.Resume {
+		if err = record.applyWriters(participants); err != nil {
+			return out, err
+		}
+	} else {
+		// Checked early to fail before any wait, and again on a fresh read before the stop.
 		if err = lateConsensus(root, members); err != nil {
 			return out, err
 		}
@@ -100,10 +103,10 @@ func capture(ctx context.Context, c *cluster, r request, progress func(string)) 
 			return out, err
 		}
 		mark("checked", fmt.Sprintf("network %s is Initialized; %d cohort participants", r.Network, len(members)))
-		if err = stopStill(ctx, c, r, root, members, &out, mark); err != nil {
+		if record, err = stopStill(ctx, c, r, root, members, participants, &out, mark); err != nil {
 			return out, err
 		}
-		if err = c.imagesUnchanged(ctx, members, participants); err != nil {
+		if err = c.writersUnchanged(ctx, root, members, record); err != nil {
 			return out, err
 		}
 	}
@@ -117,45 +120,41 @@ func capture(ctx context.Context, c *cluster, r request, progress func(string)) 
 	return out, writeManifest(r, root, participants, &out, mark)
 }
 
-// imagesUnchanged re-reads each actor's admitted image once the network is Stopped. The manifest
-// records the image read before the stop as the writer of the data; an image changed while the
-// capture waited may have migrated the volume, so the capture is refused rather than published
-// with a wrong writer.
-func (c *cluster) imagesUnchanged(ctx context.Context, members []member, participants []api.SnapshotParticipant) error {
-	recorded := map[string]string{}
-	for _, p := range participants {
-		if p.Archive != nil {
-			recorded[p.Name] = p.Archive.Image
-		}
+// stopStill optionally waits for a Bitcoin height, pauses the network until its chain is still,
+// checks the network again, then stops it on the condition that nothing changed since, recording
+// the settled tips and each actor's writer on the network for a later resume.
+func stopStill(
+	ctx context.Context,
+	c *cluster,
+	r request,
+	root *api.StacksNetwork,
+	members []member,
+	participants []api.SnapshotParticipant,
+	out *report,
+	mark func(name, detail string),
+) (stopRecord, error) {
+	if err := settleStill(ctx, c, r, root, members, out, mark); err != nil {
+		return stopRecord{}, err
 	}
-	var changed []string
-	for _, m := range members {
-		want, ok := recorded[m.participant.Spec.ParticipantName]
-		if !ok {
-			continue
-		}
-		var now api.StacksNetworkParticipant
-		if err := c.get(ctx, participantResource, m.participant.Name, &now); err != nil {
-			return err
-		}
-		if now.UID != m.participant.UID {
-			return fatal{fmt.Errorf("participant %s identity changed", m.participant.Name)}
-		}
-		if got := actorImage(&now); got != want {
-			changed = append(changed, fmt.Sprintf("%s (%s, now %s)", m.participant.Spec.ParticipantName, want, got))
-		}
+	record := stopRecord{Bitcoin: out.Bitcoin, Stacks: out.Stacks}
+	verified, writers, err := c.verifyBeforeStop(ctx, r, participants)
+	if err != nil {
+		return record, fmt.Errorf("%w; the network is still Paused: set spec.operation to Running to resume it", err)
 	}
-	if len(changed) > 0 {
-		sort.Strings(changed)
-		return fatal{fmt.Errorf("actor images changed during the capture: %s; the data may have been written "+
-			"by either image, so capture a network whose images stay fixed", strings.Join(changed, ", "))}
+	record.Writers = writers
+	if err = c.stopIf(ctx, verified, record); err != nil {
+		return record, err
 	}
-	return nil
+	if err = c.waitPhase(ctx, r.NetworkUID, r.Network, api.NetworkPhaseStopped); err != nil {
+		return record, err
+	}
+	mark("stopped", "network Stopped; exporting actor volumes")
+	return record, nil
 }
 
-// stopStill optionally waits for a Bitcoin height, pauses the network until its chain is still,
-// then stops it, recording the settled tips on the network for a later resume.
-func stopStill(
+// settleStill optionally waits for a Bitcoin height, then pauses the network and waits until its
+// chain is still, returning the settled tips.
+func settleStill(
 	ctx context.Context,
 	c *cluster,
 	r request,
@@ -177,7 +176,7 @@ func stopStill(
 	}
 
 	if root.Spec.Operation != api.NetworkOperationPaused {
-		if err = c.patchOperation(ctx, root, api.NetworkOperationPaused, nil); err != nil {
+		if err = c.pause(ctx, root); err != nil {
 			return err
 		}
 	}
@@ -207,18 +206,6 @@ func stopStill(
 		return err
 	}
 	mark("settled", fmt.Sprintf("chain still at Bitcoin %d, Stacks %d", out.Bitcoin.Height, out.Stacks.Height))
-
-	recorded, err := tipsAnnotation(capturedTips{Bitcoin: out.Bitcoin, Stacks: out.Stacks})
-	if err != nil {
-		return err
-	}
-	if err = c.patchOperation(ctx, root, api.NetworkOperationStopped, recorded); err != nil {
-		return err
-	}
-	if err = c.waitPhase(ctx, r.NetworkUID, r.Network, api.NetworkPhaseStopped); err != nil {
-		return err
-	}
-	mark("stopped", "network Stopped; exporting actor volumes")
 	return nil
 }
 
@@ -283,47 +270,6 @@ func writeManifest(
 		manifestFile, dockerfileFile, r.Image, r.Output,
 	))
 	return nil
-}
-
-// captureAnnotation records on a network the tips its capture settled on, in the same patch that
-// stops it, so an export that fails afterwards can be resumed: Stopped is terminal.
-const captureAnnotation = "snapshot.stacks.org/capture"
-
-// capturedTips are the tips a capture settled on before stopping the network.
-type capturedTips struct {
-	Bitcoin api.SnapshotBitcoinTip `json:"bitcoin"`
-	Stacks  api.SnapshotStacksTip  `json:"stacks"`
-}
-
-var hexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-func tipsAnnotation(tips capturedTips) (map[string]string, error) {
-	data, err := json.Marshal(tips)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]string{captureAnnotation: string(data)}, nil
-}
-
-// checkResumable accepts only a network an earlier capture stopped, with the tips it recorded.
-func checkResumable(root *api.StacksNetwork) (capturedTips, error) {
-	var tips capturedTips
-	switch {
-	case root.Spec.Operation != api.NetworkOperationStopped:
-		return tips, errors.New("resume requires a network an earlier capture stopped; this one is not Stopped")
-	case root.Status.GenesisRef == nil || root.Status.GenesisDigest == "":
-		return tips, errors.New("network has no frozen genesis")
-	}
-	recorded, ok := root.Annotations[captureAnnotation]
-	if !ok {
-		return tips, errors.New("network was not stopped by a capture: no recorded tips to resume from")
-	}
-	if err := json.Unmarshal([]byte(recorded), &tips); err != nil ||
-		!hexHash.MatchString(tips.Bitcoin.BlockHash) || !hexHash.MatchString(tips.Stacks.BlockHash) ||
-		!hexHash.MatchString(tips.Stacks.IndexBlockID) || tips.Bitcoin.Height <= 0 {
-		return capturedTips{}, errors.New("recorded capture tips are invalid")
-	}
-	return tips, nil
 }
 
 // dockerfile builds the snapshot image: the archives under /snapshot on a BusyBox-compatible base

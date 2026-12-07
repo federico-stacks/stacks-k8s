@@ -219,7 +219,9 @@ func projectParticipant(name string, req api.BootstrapRequirement, c api.Configu
 		p.Signer = link(c.StacksStacker.SignerRef)
 	case c.StacksContractSet != nil:
 		add(api.SnapshotAccountRoleDeployer, c.StacksContractSet.DeployerAccountRef)
-		if registry := c.StacksContractSet.Initialization; registry != nil {
+		// The registry the chain holds is the frozen one: the contract worker never rewrites an
+		// initialized registry, while its admitted policy may later reorder the same signers.
+		if registry := req.RegistryInitialization; registry != nil {
 			for i := range registry.SignerAccountRefs {
 				add(api.SnapshotAccountRoleRegistrySigner, &registry.SignerAccountRefs[i])
 				// Accounts are sorted; the registry order is kept apart.

@@ -160,15 +160,18 @@ func TestProjectRecordsWhatRestoreValidates(t *testing.T) {
 	}
 }
 
-func TestProjectRecordsTheRegistry(t *testing.T) {
+func TestProjectRecordsTheFrozenRegistry(t *testing.T) {
+	registry := func(signers ...string) *stacks.RegistryInitialization {
+		r := &stacks.RegistryInitialization{AggregateKeyAccountRef: *ref("aggregate"), Threshold: 2}
+		for _, s := range signers {
+			r.SignerAccountRefs = append(r.SignerAccountRefs, *ref(s))
+		}
+		return r
+	}
 	sbtc := participant("sbtc", api.ParticipantStacksContractSet, api.Configuration{
 		StacksContractSet: &stacks.StacksContractSetSpec{
 			DeployerAccountRef: ref("deployer"),
-			Initialization: &stacks.RegistryInitialization{
-				SignerAccountRefs:      []common.NameRef{*ref("bridge-1"), *ref("bridge-2")},
-				AggregateKeyAccountRef: *ref("aggregate"),
-				Threshold:              2,
-			},
+			Initialization:     registry("bridge-1", "bridge-2"),
 		},
 	})
 	req := api.BootstrapRequirement{
@@ -176,6 +179,7 @@ func TestProjectRecordsTheRegistry(t *testing.T) {
 		Accounts: []api.PublicAccount{
 			bound("deployer", 1), bound("bridge-1", 2), bound("bridge-2", 3), bound("aggregate", 4),
 		},
+		RegistryInitialization: registry("bridge-1", "bridge-2"),
 	}
 	got, err := project([]member{{requirement: req, participant: sbtc}})
 	if err != nil {
@@ -193,16 +197,23 @@ func TestProjectRecordsTheRegistry(t *testing.T) {
 	if want := []string{identity(2).Address, identity(3).Address}; !reflect.DeepEqual(got[0].RegistrySigners, want) {
 		t.Fatalf("registry signers %v, want %v", got[0].RegistrySigners, want)
 	}
-	sbtc.Status.Admission.Configuration.StacksContractSet.Initialization.SignerAccountRefs = []common.NameRef{
-		*ref("bridge-2"),
-		*ref("bridge-1"),
+	// A reorder admitted after initialization never reaches the chain: the frozen order is recorded.
+	sbtc.Status.Admission.Configuration.StacksContractSet.Initialization = registry("bridge-2", "bridge-1")
+	got, err = project([]member{{requirement: req, participant: sbtc}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	if want := []string{identity(2).Address, identity(3).Address}; !reflect.DeepEqual(got[0].RegistrySigners, want) {
+		t.Fatalf("admitted reorder recorded %v, want the frozen %v", got[0].RegistrySigners, want)
+	}
+	// A different frozen order is recorded as such.
+	req.RegistryInitialization = registry("bridge-2", "bridge-1")
 	got, err = project([]member{{requirement: req, participant: sbtc}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{identity(3).Address, identity(2).Address}; !reflect.DeepEqual(got[0].RegistrySigners, want) {
-		t.Fatalf("swapped registry signers %v, want %v", got[0].RegistrySigners, want)
+		t.Fatalf("swapped frozen registry signers %v, want %v", got[0].RegistrySigners, want)
 	}
 }
 

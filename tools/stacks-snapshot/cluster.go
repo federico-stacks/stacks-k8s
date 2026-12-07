@@ -21,15 +21,16 @@ import (
 )
 
 var (
-	networkResource     = api.GroupVersion.WithResource(api.ResourceStacksNetwork)
-	participantResource = api.GroupVersion.WithResource(api.ResourceStacksNetworkParticipant)
-	genesisResource     = api.GroupVersion.WithResource(api.ResourceStacksGenesis)
-	accountResource     = stacks.GroupVersion.WithResource(stacks.ResourceStacksAccount)
-	executionResource   = bitcoin.GroupVersion.WithResource(bitcoin.ResourceBitcoinExecution)
+	networkResource        = api.GroupVersion.WithResource(api.ResourceStacksNetwork)
+	participantResource    = api.GroupVersion.WithResource(api.ResourceStacksNetworkParticipant)
+	genesisResource        = api.GroupVersion.WithResource(api.ResourceStacksGenesis)
+	accountResource        = stacks.GroupVersion.WithResource(stacks.ResourceStacksAccount)
+	executionResource      = bitcoin.GroupVersion.WithResource(bitcoin.ResourceBitcoinExecution)
+	initializationResource = bitcoin.GroupVersion.WithResource(bitcoin.ResourceBitcoinInitialization)
 )
 
-// pollInterval paces every wait on operator status.
-const pollInterval = 2 * time.Second
+// pollInterval paces every wait on operator status. Tests shorten it.
+var pollInterval = 2 * time.Second
 
 // cluster reads operator resources through the dynamic client and runs export Pods through the
 // typed core client. It only acts in one namespace.
@@ -299,21 +300,12 @@ func (c *cluster) stacksView(
 	return tip, seen, nil
 }
 
-// patchOperation sets the network operation, with any annotations in the same patch. The UID in
-// the patch makes the API server refuse it for a recreated network of the same name.
-func (c *cluster) patchOperation(
-	ctx context.Context,
-	root *api.StacksNetwork,
-	op api.NetworkOperation,
-	annotations map[string]string,
-) error {
-	metadata := map[string]any{"uid": root.UID}
-	if len(annotations) > 0 {
-		metadata["annotations"] = annotations
-	}
+// pause pauses the network. The UID in the patch makes the API server refuse it for a recreated
+// network of the same name. Pausing is reversible; the stop is conditional (stopIf).
+func (c *cluster) pause(ctx context.Context, root *api.StacksNetwork) error {
 	patch, err := json.Marshal(map[string]any{
-		"metadata": metadata,
-		"spec":     map[string]any{"operation": op},
+		"metadata": map[string]any{"uid": root.UID},
+		"spec":     map[string]any{"operation": api.NetworkOperationPaused},
 	})
 	if err != nil {
 		return err
@@ -322,7 +314,7 @@ func (c *cluster) patchOperation(
 		Namespace(c.namespace).
 		Patch(ctx, root.Name, types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil {
-		return fmt.Errorf("set network operation %s: %w", op, err)
+		return fmt.Errorf("pause the network: %w", err)
 	}
 	return nil
 }

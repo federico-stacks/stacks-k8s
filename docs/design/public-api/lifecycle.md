@@ -91,7 +91,9 @@ without it nothing below applies. Resolution and freeze follow the steps above, 
   restored chain (snapshot height and tip hash, ready wallets, one mature output per
   miner), mines exactly one refresh block and records preparedAt. stacks-node refuses a
   burnchain tip older than two hours; the refresh block makes snapshot age irrelevant. The
-  block is recognized by its accounted receipt, so a retry never mines twice. Preparation
+  block is recognized by its accounted receipt, so a retry never mines twice, and
+  preparedAt requires the converged tip to be the block hash recorded then
+  (status.refreshBlockHash). Preparation
   reads restore facts only from the exact frozen genesis and blocks if that is unavailable.
 - **Gates.** Every gate completes at preparedAt and status.initialization.restoredFrom pins
   the snapshot. Stacks actors start after preparation as usual; Initialized still requires

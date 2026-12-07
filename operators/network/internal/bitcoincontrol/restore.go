@@ -89,7 +89,7 @@ func (s *Scheduler) reconcileRestore(
 		if view.height == restored.Height && view.tip == restored.BlockHash {
 			return report(bitcoin.InitializationWaiting, reasonAwaitingPostReceiptObservation)
 		}
-		if view.height != restored.Height+1 || !refreshAtTip(view, record) {
+		if view.height != restored.Height+1 || !refreshAtTip(view.tip, record) {
 			return report(bitcoin.InitializationBlocked, reasonRestoredChainDiffers)
 		}
 		now := metav1.NewTime(s.Now().UTC())
@@ -167,15 +167,11 @@ func refreshReason(record *bitcoin.BitcoinInitialization, number int64, reason s
 	return reason
 }
 
-// refreshAtTip checks that the node's tip is the accounted refresh block while the target still
-// retains that receipt. A later operation's receipt leaves only the height to prove it.
-func refreshAtTip(view convergence, record *bitcoin.BitcoinInitialization) bool {
-	receipt := view.target.Status.LastReceipt
-	if receipt == nil || receipt.Request.Offer == nil || receipt.Request.Offer.Mode != bitcoin.OfferRestore ||
-		receipt.Request.Offer.Number != record.Status.LastAccountedOffer {
-		return true
-	}
-	return receipt.BlockHash == view.tip
+// refreshAtTip checks that the converged tip is the refresh block recorded when its receipt was
+// accounted. A later operation can replace the execution's receipt before preparation, so the
+// receipt itself cannot prove it; a record accounted without the hash is never prepared.
+func refreshAtTip(tip string, record *bitcoin.BitcoinInitialization) bool {
+	return record.Status.RefreshBlockHash != "" && tip == record.Status.RefreshBlockHash
 }
 
 // restoredMinerOutputs is the mature coinbase outputs a restored miner wallet needs: what the miner
@@ -227,6 +223,7 @@ func accountRestoreReceipt(
 		return
 	}
 	initial.Status.LastAccountedOffer = offer.Number
+	initial.Status.RefreshBlockHash = receipt.BlockHash
 }
 
 // authorizeRestoreOffer permits only the single refresh block, to the payout wallet, on top of the

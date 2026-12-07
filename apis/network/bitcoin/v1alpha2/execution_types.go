@@ -297,6 +297,10 @@ type BitcoinInitializationStatus struct {
 	// LastAccountedOffer prevents duplicate funding accounting after retries.
 	// +kubebuilder:validation:Minimum=0
 	LastAccountedOffer int64 `json:"lastAccountedOffer,omitempty"`
+	// RefreshBlockHash is the restore refresh block, recorded when its receipt is accounted. A later
+	// operation's receipt replaces the execution's, so preparation proves the tip against this.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	RefreshBlockHash string `json:"refreshBlockHash,omitempty"`
 	// Funded counts attributable generated coinbase outputs per wallet.
 	// +kubebuilder:validation:MaxItems=100
 	// +listType=map

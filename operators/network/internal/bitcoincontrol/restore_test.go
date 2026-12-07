@@ -188,6 +188,60 @@ func TestRestorePreparesWhicheverRefreshOfferIsCurrent(t *testing.T) {
 	}
 }
 
+// observeTip rewrites the node's latest observation, and its receipt when one is given, as a fresh
+// worker report would.
+func (f *testFixture) observeTip(t *testing.T, height int64, tip string, receipt *bitcoin.BitcoinRPCReceipt) {
+	t.Helper()
+	record := f.readRecord(t)
+	record.Status.Observation.Height = height
+	record.Status.Observation.Tip = tip
+	record.Status.Observation.ObservedAt = metav1.NewTime(f.now)
+	if receipt != nil {
+		record.Status.LastReceipt = receipt
+	}
+	if e := f.c.Status().Update(context.Background(), record); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// The scheduler can account the refresh while the node still reports the snapshot tip, and a later
+// wallet operation can then replace the execution's receipt. Preparation must still require the
+// accounted refresh block, not any block at the next height.
+func TestRestorePreparesOnlyOnTheAccountedRefreshBlock(t *testing.T) {
+	f := newFixture(t)
+	f.worker.Now = func() time.Time { return f.now }
+	f.restoreFrom(t, 217)
+	s := f.schedulerFor()
+	offer := f.refreshLanded(t, s)
+	refresh := f.readRecord(t).Status.LastReceipt.BlockHash
+	observe := func(height int64, tip string, receipt *bitcoin.BitcoinRPCReceipt) {
+		t.Helper()
+		f.now = f.now.Add(time.Second)
+		f.observeTip(t, height, tip, receipt)
+		f.reconcile(t, s)
+	}
+	// Accounted while the node still shows the snapshot tip.
+	observe(217, fmt.Sprintf("%064x", 217), nil)
+	initial := f.readInitial(t)
+	if initial.Status.LastAccountedOffer != offer.Number || initial.Status.RefreshBlockHash != refresh ||
+		initial.Status.PreparedAt != nil || initial.Status.Reason != reasonAwaitingPostReceiptObservation {
+		t.Fatalf("refresh not accounted on the stale tip: %+v", initial.Status)
+	}
+	// A wallet operation replaces the receipt, and a different block appears at the next height.
+	wallet := f.readRecord(t).Status.LastReceipt.DeepCopy()
+	wallet.Request.Method, wallet.Request.Offer, wallet.BlockHash = bitcoin.RPCLoadWallet, nil, ""
+	observe(218, strings.Repeat("a", 64), wallet)
+	if initial = f.readInitial(t); initial.Status.PreparedAt != nil ||
+		initial.Status.Reason != reasonRestoredChainDiffers {
+		t.Fatalf("prepared on a block other than the refresh: %+v", initial.Status)
+	}
+	// The accounted refresh block at that height prepares.
+	observe(218, refresh, nil)
+	if initial = f.readInitial(t); initial.Status.PreparedAt == nil || initial.Status.Reason != reasonRestorePrepared {
+		t.Fatalf("refresh block not recognized: %+v", initial.Status)
+	}
+}
+
 // The worker refuses an unauthorized offer silently; the scheduler surfaces repeated unanswered
 // refreshes instead of reporting an outstanding opportunity forever.
 func TestRestoreReportsAnUnacknowledgedRefresh(t *testing.T) {
