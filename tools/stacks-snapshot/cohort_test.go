@@ -353,3 +353,66 @@ func TestAccountBindingsSelectsDistinctStacksAccounts(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// The cohort comes from the frozen genesis, so a participant being removed still reads as ready:
+// capture must refuse it before the network stops.
+func TestInitialPresentRefusesAnInitialParticipantLeaving(t *testing.T) {
+	signer := func(root *api.StacksNetwork) *api.InstanceIdentity {
+		for i := range root.Status.Identities {
+			if root.Status.Identities[i].Name == "signer-01" {
+				return &root.Status.Identities[i]
+			}
+		}
+		t.Fatal("no signer identity")
+		return nil
+	}
+	for name, tc := range map[string]struct {
+		root   func(root *api.StacksNetwork)
+		member func(m *member)
+	}{
+		"removed from the spec": {root: func(root *api.StacksNetwork) {
+			kept := root.Spec.Participants[:0]
+			for _, p := range root.Spec.Participants {
+				if p.Name != "signer-01" {
+					kept = append(kept, p)
+				}
+			}
+			root.Spec.Participants = kept
+		}},
+		"selected as another kind": {root: func(root *api.StacksNetwork) {
+			for i := range root.Spec.Participants {
+				if root.Spec.Participants[i].Name == "signer-01" {
+					root.Spec.Participants[i].Kind = api.ParticipantStacksNode
+				}
+			}
+		}},
+		"identity removing":   {root: func(root *api.StacksNetwork) { signer(root).Removing = true }},
+		"identity replaced":   {root: func(root *api.StacksNetwork) { signer(root).UID = "replaced-uid" }},
+		"identity missing":    {root: func(root *api.StacksNetwork) { signer(root).Name = "other" }},
+		"participant deleted": {member: func(m *member) { m.participant.DeletionTimestamp = ptr.To(metav1.Now()) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			members := cohortFixture()
+			for i := range members {
+				m := &members[i]
+				m.requirement.Participant = common.Binding{Name: m.participant.Name, UID: m.participant.UID}
+			}
+			root := selecting(members)
+			if err := initialPresent(root, members); err != nil {
+				t.Fatalf("initial cohort refused: %v", err)
+			}
+			if tc.root != nil {
+				tc.root(root)
+			}
+			for i := range members {
+				if tc.member != nil && members[i].participant.Spec.ParticipantName == "signer-01" {
+					tc.member(&members[i])
+				}
+			}
+			err := initialPresent(root, members)
+			if err == nil || !strings.Contains(err.Error(), "initial participants signer-01 are removed") {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}

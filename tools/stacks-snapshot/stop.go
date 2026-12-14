@@ -26,12 +26,19 @@ const captureAnnotation = "snapshot.stacks.org/capture"
 // of the same name).
 const restoredMinerOutputs = 1
 
+// stopAttempts bounds how often the stop is retried after a write that left the verified spec in
+// place, such as a status update or an annotation; a spec change refuses at once.
+const stopAttempts = 5
+
 // stopRecord is what a capture verified when it stopped the network.
 type stopRecord struct {
 	Bitcoin api.SnapshotBitcoinTip `json:"bitcoin"`
 	Stacks  api.SnapshotStacksTip  `json:"stacks"`
 	// Writers maps each archived actor to the image its running Pod used when the network stopped.
 	Writers map[string]string `json:"writers"`
+	// Confirmed is set once the writers were checked again after the stop. The stop writes the
+	// record unconfirmed, so a capture interrupted before that check leaves nothing to export.
+	Confirmed bool `json:"confirmed,omitempty"`
 	// Unverified says why a writer could not be confirmed after the stop. A resume refuses it.
 	Unverified string `json:"unverified,omitempty"`
 }
@@ -59,6 +66,10 @@ func checkResumable(root *api.StacksNetwork) (stopRecord, error) {
 	if record.Unverified != "" {
 		return stopRecord{}, fmt.Errorf("the capture that stopped this network could not confirm the image that "+
 			"wrote its data (%s), so it cannot be exported; capture another source", record.Unverified)
+	}
+	if !record.Confirmed {
+		return stopRecord{}, errors.New("the capture that stopped this network has not confirmed the images that " +
+			"wrote its data: it is still running, or stopped before that check and cannot be exported")
 	}
 	if len(record.Writers) == 0 {
 		return stopRecord{}, errors.New("the capture that stopped this network recorded no actor writers, " +
@@ -92,13 +103,14 @@ func (s stopRecord) applyWriters(participants []api.SnapshotParticipant) error {
 }
 
 // verifyBeforeStop re-reads the paused network and its cohort once the chain is still, and repeats
-// every check made before the wait: participants can join, policies change and images roll while
-// capture waits. It returns the network read, whose spec the stop is conditional on, and the
+// every check made before the wait: participants can join or leave, policies change and images roll
+// while capture waits. It returns the network read, whose spec the stop is conditional on, and the
 // image each archived actor runs. A refusal leaves the network Paused.
 func (c *cluster) verifyBeforeStop(
 	ctx context.Context,
 	r request,
 	participants []api.SnapshotParticipant,
+	settled api.SnapshotBitcoinTip,
 ) (*api.StacksNetwork, map[string]string, error) {
 	root, err := c.network(ctx, r.NetworkUID, r.Network)
 	if err != nil {
@@ -120,10 +132,11 @@ func (c *cluster) verifyBeforeStop(
 			strings.Join(changed, ", "))}
 	}
 	for _, check := range []func() error{
+		func() error { return initialPresent(root, members) },
 		func() error { return lateConsensus(root, members) },
 		func() error { return initialStake(members) },
 		func() error { return c.fundedKeysImported(ctx, root) },
-		func() error { return c.minersFunded(ctx, root) },
+		func() error { return c.minersFunded(ctx, root, settled) },
 	} {
 		if err = check(); err != nil {
 			return nil, nil, fatal{err}
@@ -192,10 +205,11 @@ func runningWriters(members []member, participants []api.SnapshotParticipant) (m
 	return writers, nil
 }
 
-// minersFunded requires every frozen miner wallet to be ready with a mature output on a selected
-// Bitcoin node. A restore waits for that before it generates its first block, and the restored
-// chain cannot mine without it.
-func (c *cluster) minersFunded(ctx context.Context, root *api.StacksNetwork) error {
+// minersFunded requires every frozen miner wallet to be ready with a mature output on a frozen
+// Bitcoin node observed at the settled tip. A restore waits for that on the same nodes before it
+// generates its first block, and the restored chain cannot mine without it; a late node's wallets
+// are not archived.
+func (c *cluster) minersFunded(ctx context.Context, root *api.StacksNetwork, settled api.SnapshotBitcoinTip) error {
 	ref := root.Status.Bitcoin.InitializationRef
 	if ref == nil {
 		return errors.New("network has no Bitcoin initialization record")
@@ -207,6 +221,10 @@ func (c *cluster) minersFunded(ctx context.Context, root *api.StacksNetwork) err
 	if initial.UID != ref.UID {
 		return fatal{errors.New("bitcoin initialization identity changed")}
 	}
+	frozen := map[types.UID]bool{}
+	for _, node := range initial.Spec.Nodes {
+		frozen[node.UID] = true
+	}
 	mature := map[types.UID]int32{}
 	active := activeParticipants(root)
 	for _, ref := range root.Status.Bitcoin.ExecutionRefs {
@@ -217,10 +235,12 @@ func (c *cluster) minersFunded(ctx context.Context, root *api.StacksNetwork) err
 		if e.UID != ref.UID {
 			return fatal{fmt.Errorf("bitcoin execution %s identity changed", ref.Name)}
 		}
-		if !active[string(e.Spec.Participant.UID)] || e.Status.Observation == nil {
+		node, o := e.Spec.Participant.UID, e.Status.Observation
+		if !frozen[node] || !active[string(node)] || o == nil ||
+			o.Height != settled.Height || o.Tip != settled.BlockHash {
 			continue
 		}
-		for _, w := range e.Status.Observation.Wallets {
+		for _, w := range o.Wallets {
 			if w.Ready {
 				mature[w.Wallet.UID] = max(mature[w.Wallet.UID], w.MatureOutputs)
 			}
@@ -234,33 +254,59 @@ func (c *cluster) minersFunded(ctx context.Context, root *api.StacksNetwork) err
 	}
 	if len(short) > 0 {
 		sort.Strings(short)
-		return fmt.Errorf("miner wallets %s have no mature output on a ready wallet; a restore of this chain "+
-			"would wait for one before its first block, so capture once each has one", strings.Join(short, ", "))
+		return fmt.Errorf("miner wallets %s have no mature output on a ready wallet of an initial Bitcoin node at "+
+			"the settled tip; a restore of this chain would wait for one before its first block, so capture once "+
+			"each has one", strings.Join(short, ", "))
 	}
 	return nil
 }
 
 // stopIf stops the network and records the capture in one JSON patch that applies only to the
 // network verified: the API server refuses it if the network was recreated, its spec changed
-// (generation) or it left Paused since.
+// (generation) or it left Paused since. A write that left the spec in place, such as a status update
+// or another annotation, is read again and the stop retried, keeping what that write added.
 func (c *cluster) stopIf(ctx context.Context, verified *api.StacksNetwork, record stopRecord) error {
 	value, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
+	current := verified
+	for attempt := 1; ; attempt++ {
+		if err = c.patchStop(ctx, verified, current, string(value)); err == nil {
+			return nil
+		}
+		if attempt == stopAttempts {
+			break
+		}
+		next, readErr := c.network(ctx, string(verified.UID), verified.Name)
+		if readErr != nil || next.Generation != verified.Generation ||
+			next.Spec.Operation != api.NetworkOperationPaused {
+			break
+		}
+		current = next
+	}
+	return fmt.Errorf("stop the network: %w; it changed after capture verified it and is still Paused", err)
+}
+
+// patchStop sends one stop patch conditional on the verified spec. The record joins the annotations
+// the network had when current was read. Without any, the patch adds the whole map, so it also
+// requires that read's resourceVersion: a map added since would otherwise be replaced.
+func (c *cluster) patchStop(ctx context.Context, verified, current *api.StacksNetwork, value string) error {
 	ops := []map[string]any{
 		{"op": "test", "path": "/metadata/uid", "value": verified.UID},
 		{"op": "test", "path": "/metadata/generation", "value": verified.Generation},
 		{"op": "test", "path": "/spec/operation", "value": api.NetworkOperationPaused},
 		{"op": "replace", "path": "/spec/operation", "value": api.NetworkOperationStopped},
 	}
-	if verified.Annotations == nil {
-		ops = append(ops, map[string]any{
-			"op": "add", "path": "/metadata/annotations", "value": map[string]string{captureAnnotation: string(value)},
-		})
+	if current.Annotations == nil {
+		ops = append(ops,
+			map[string]any{"op": "test", "path": "/metadata/resourceVersion", "value": current.ResourceVersion},
+			map[string]any{
+				"op": "add", "path": "/metadata/annotations", "value": map[string]string{captureAnnotation: value},
+			})
 	} else {
 		ops = append(ops, map[string]any{
-			"op": "add", "path": "/metadata/annotations/" + pointerToken(captureAnnotation), "value": string(value),
+			"op": "add", "path": "/metadata/annotations/" + pointerToken(captureAnnotation), "value": value,
 		})
 	}
 	patch, err := json.Marshal(ops)
@@ -270,10 +316,7 @@ func (c *cluster) stopIf(ctx context.Context, verified *api.StacksNetwork, recor
 	_, err = c.dynamic.Resource(networkResource).
 		Namespace(c.namespace).
 		Patch(ctx, verified.Name, types.JSONPatchType, patch, metav1.PatchOptions{})
-	if err != nil {
-		return fmt.Errorf("stop the network: %w; it changed after capture verified it and is still Paused", err)
-	}
-	return nil
+	return err
 }
 
 // pointerToken escapes a JSON pointer reference token (RFC 6901).
@@ -281,10 +324,12 @@ func pointerToken(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "~", "~0"), "/", "~1")
 }
 
-// writersUnchanged re-reads each archived actor's admitted image once the network is Stopped. An
-// image admitted between the verification and the stop may have rolled its Pod before it stopped,
-// so its writer is unknown: the record is marked unverified, which every later resume refuses.
-func (c *cluster) writersUnchanged(
+// confirmWriters re-reads each archived actor's admitted image once the network is Stopped, and
+// confirms the stop record only if none changed. An image admitted between the verification and
+// the stop may have rolled its Pod before it stopped, so its writer is unknown: the record is marked
+// unverified instead. A resume accepts only a confirmed record, and the export starts only once
+// the confirmation is stored.
+func (c *cluster) confirmWriters(
 	ctx context.Context,
 	root *api.StacksNetwork,
 	members []member,
@@ -307,33 +352,56 @@ func (c *cluster) writersUnchanged(
 			changed = append(changed, fmt.Sprintf("%s (%s, now %s)", m.participant.Spec.ParticipantName, want, got))
 		}
 	}
+	checked := record
 	if len(changed) == 0 {
+		checked.Confirmed = true
+		if err := c.recordStop(ctx, root, record, checked); err != nil {
+			return fmt.Errorf("confirm the stop record: %w; the network is Stopped and its record unconfirmed, "+
+				"so it cannot be exported", err)
+		}
 		return nil
 	}
 	sort.Strings(changed)
-	record.Unverified = "actor images changed during the stop: " + strings.Join(changed, ", ")
+	checked.Unverified = "actor images changed during the stop: " + strings.Join(changed, ", ")
 	refusal := fmt.Errorf("%s; the data may have been written by either image, so capture a network whose "+
-		"images stay fixed", record.Unverified)
-	if err := c.recordStop(ctx, root, record); err != nil {
+		"images stay fixed", checked.Unverified)
+	if err := c.recordStop(ctx, root, record, checked); err != nil {
 		return fatal{fmt.Errorf("%w; marking the stop record unverified also failed: %w", refusal, err)}
 	}
 	return fatal{refusal}
 }
 
-// recordStop replaces the capture record on a stopped network.
-func (c *cluster) recordStop(ctx context.Context, root *api.StacksNetwork, record stopRecord) error {
-	value, err := json.Marshal(record)
+// recordStop replaces the stop record this capture wrote, and only that one: the patch tests the
+// network's identity and the record's exact value. Transient failures are retried.
+func (c *cluster) recordStop(ctx context.Context, root *api.StacksNetwork, from, to stopRecord) error {
+	was, err := json.Marshal(from)
 	if err != nil {
 		return err
 	}
-	patch, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{"uid": root.UID, "annotations": map[string]string{captureAnnotation: string(value)}},
+	now, err := json.Marshal(to)
+	if err != nil {
+		return err
+	}
+	key := "/metadata/annotations/" + pointerToken(captureAnnotation)
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": root.UID},
+		{"op": "test", "path": key, "value": string(was)},
+		{"op": "replace", "path": key, "value": string(now)},
 	})
 	if err != nil {
 		return err
 	}
-	_, err = c.dynamic.Resource(networkResource).
-		Namespace(c.namespace).
-		Patch(ctx, root.Name, types.MergePatchType, patch, metav1.PatchOptions{})
-	return err
+	return poll(ctx, "the stop record update", func() (bool, error) {
+		current, err := c.network(ctx, string(root.UID), root.Name)
+		if err != nil {
+			return false, err
+		}
+		if current.Annotations[captureAnnotation] != string(was) {
+			return false, fatal{errors.New("the stop record changed since this capture wrote it")}
+		}
+		_, err = c.dynamic.Resource(networkResource).
+			Namespace(c.namespace).
+			Patch(ctx, root.Name, types.JSONPatchType, patch, metav1.PatchOptions{})
+		return err == nil, err
+	})
 }

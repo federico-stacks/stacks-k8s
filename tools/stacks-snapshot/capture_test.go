@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -138,8 +139,17 @@ func unstructuredOf(t *testing.T, obj runtime.Object, gvk schema.GroupVersionKin
 	u := &unstructured.Unstructured{Object: m}
 	u.SetGroupVersionKind(gvk)
 	u.SetNamespace("lab")
+	// The fake tracker versions objects internally only; update bumps this one as the API server would.
+	u.SetResourceVersion("1")
 	return u
 }
+
+// The fixture's settled tips.
+var (
+	btcTip     = strings.Repeat("a", 64)
+	stacksTip  = strings.Repeat("5", 64)
+	indexBlock = strings.Repeat("1", 64)
+)
 
 // minerWallet is the fixture's frozen miner wallet.
 var minerWallet = common.Binding{Kind: bitcoin.KindBitcoinWallet, Name: "miner-wallet", UID: "miner-wallet-uid"}
@@ -173,8 +183,8 @@ func fakeSource(t *testing.T, mutate func(objects []*unstructured.Unstructured))
 		}}
 		if m.participant.Spec.Kind == api.ParticipantStacksNode {
 			m.participant.Status.Runtime.Protocol = &api.StacksProtocolObservation{
-				ObservedAt: metav1.NewTime(at(0)), StacksHeight: 126, StacksTip: "tip",
-				IndexBlockID: "index", RewardCycle: 10,
+				ObservedAt: metav1.NewTime(at(0)), StacksHeight: 126, StacksTip: stacksTip,
+				IndexBlockID: indexBlock, RewardCycle: 10,
 			}
 		}
 		genesis.Spec.Bootstrap.Requirements = append(genesis.Spec.Bootstrap.Requirements, m.requirement)
@@ -196,13 +206,14 @@ func fakeSource(t *testing.T, mutate func(objects []*unstructured.Unstructured))
 		ObjectMeta: metav1.ObjectMeta{Name: "exec-btc-01", UID: "exec-uid"},
 		Spec:       bitcoin.BitcoinExecutionSpec{Participant: common.Binding{Name: "p-btc-01", UID: "btc-01-uid"}},
 		Status: bitcoin.BitcoinExecutionStatus{Observation: &bitcoin.BitcoinObservation{
-			Height: 217, Tip: "btc-tip", ObservedAt: metav1.NewTime(at(0)),
+			Height: 217, Tip: btcTip, ObservedAt: metav1.NewTime(at(0)),
 			Wallets: []bitcoin.BitcoinWalletObservation{{Wallet: minerWallet, Ready: true, MatureOutputs: 3}},
 		}},
 	}
 	initialization := &bitcoin.BitcoinInitialization{
 		ObjectMeta: metav1.ObjectMeta{Name: "initialization", UID: "initialization-uid"},
 		Spec: bitcoin.BitcoinInitializationSpec{
+			Nodes:        []common.Binding{{Name: "p-btc-01", UID: "btc-01-uid"}},
 			MinerWallets: []bitcoin.FrozenBitcoinWallet{{Wallet: minerWallet, Name: "miner"}},
 		},
 	}
@@ -254,11 +265,11 @@ func TestClusterReadsTheFrozenCohortAndObservations(t *testing.T) {
 		t.Fatalf("stacker projected from the cluster: %+v", stacker)
 	}
 	btc, seen, err := c.bitcoinView(ctx, root)
-	if err != nil || btc.Height != 217 || btc.BlockHash != "btc-tip" || len(seen) != 1 {
+	if err != nil || btc.Height != 217 || btc.BlockHash != btcTip || len(seen) != 1 {
 		t.Fatalf("bitcoin %+v %v %v", btc, seen, err)
 	}
 	stx, seen, err := c.stacksView(ctx, members)
-	if err != nil || stx.Height != 126 || stx.IndexBlockID != "index" || stx.BlockHash != "tip" ||
+	if err != nil || stx.Height != 126 || stx.IndexBlockID != indexBlock || stx.BlockHash != stacksTip ||
 		stx.RewardCycle != 10 || len(seen) != 1 {
 		t.Fatalf("stacks %+v %v %v", stx, seen, err)
 	}
@@ -318,6 +329,11 @@ func update(
 	}
 	u := obj.(*unstructured.Unstructured)
 	change(u)
+	version, err := strconv.Atoi(u.GetResourceVersion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.SetResourceVersion(strconv.Itoa(version + 1))
 	if err = tracker.Update(gvr, u, "lab"); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +368,7 @@ func readCohort(
 	return members, participants, writers
 }
 
-// validRecord is a stop record a resume accepts.
+// validRecord is a stop record as the stop writes it: valid tips and writers, not yet confirmed.
 func validRecord(writers map[string]string) stopRecord {
 	return stopRecord{
 		Bitcoin: api.SnapshotBitcoinTip{Height: 217, BlockHash: strings.Repeat("b", 64)},
@@ -361,6 +377,37 @@ func validRecord(writers map[string]string) stopRecord {
 		},
 		Writers: writers,
 	}
+}
+
+// pausedSource pauses the fake source and returns it as verified, with its cohort and the record a
+// stop of it writes.
+func pausedSource(t *testing.T) (*cluster, *api.StacksNetwork, []member, stopRecord) {
+	t.Helper()
+	c, root := fakeSource(t, nil)
+	members, _, writers := readCohort(t, c, root)
+	ctx := context.Background()
+	if err := c.pause(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := c.network(ctx, networkUID, "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, verified, members, validRecord(writers)
+}
+
+// storedRecord decodes the stop record kept on the fake source's network.
+func storedRecord(t *testing.T, c *cluster) (*api.StacksNetwork, stopRecord) {
+	t.Helper()
+	got, err := c.network(context.Background(), networkUID, "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept stopRecord
+	if err = json.Unmarshal([]byte(got.Annotations[captureAnnotation]), &kept); err != nil {
+		t.Fatalf("stop record %q: %v", got.Annotations[captureAnnotation], err)
+	}
+	return got, kept
 }
 
 // The writer of an actor's data is its admitted image only once the actor runs that policy.
@@ -421,8 +468,33 @@ func TestMinersFundedRequiresAMatureOutputPerFrozenMiner(t *testing.T) {
 			"name": "miner", "address": "", "ready": ready, "matureOutputs": mature,
 		}}
 	}
+	settled := api.SnapshotBitcoinTip{Height: 217, BlockHash: btcTip}
+	short := "miner wallets miner-wallet have no mature output"
+	// late adds an active node outside the frozen Bitcoin nodes whose wallet is funded.
+	late := func(t *testing.T, c *cluster, root *api.StacksNetwork) {
+		t.Helper()
+		e := &bitcoin.BitcoinExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "exec-btc-02", UID: "exec-02-uid"},
+			Spec:       bitcoin.BitcoinExecutionSpec{Participant: common.Binding{Name: "p-btc-02", UID: "btc-02-uid"}},
+			Status: bitcoin.BitcoinExecutionStatus{Observation: &bitcoin.BitcoinObservation{
+				Height: 217, Tip: btcTip, ObservedAt: metav1.NewTime(at(0)),
+				Wallets: []bitcoin.BitcoinWalletObservation{{Wallet: minerWallet, Ready: true, MatureOutputs: 3}},
+			}},
+		}
+		_, err := c.dynamic.Resource(executionResource).Namespace("lab").Create(context.Background(),
+			unstructuredOf(t, e, bitcoin.GroupVersion.WithKind(bitcoin.KindBitcoinExecution)), metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		root.Status.Bitcoin.ExecutionRefs = append(root.Status.Bitcoin.ExecutionRefs,
+			common.Binding{Name: "exec-btc-02", UID: "exec-02-uid"})
+		root.Spec.Participants = append(root.Spec.Participants,
+			api.Participant{Name: "btc-02", Kind: api.ParticipantBitcoinNode})
+		root.Status.Identities = append(root.Status.Identities, api.InstanceIdentity{Name: "btc-02", UID: "btc-02-uid"})
+	}
 	for name, tc := range map[string]struct {
 		change func(t *testing.T, u *unstructured.Unstructured)
+		add    func(t *testing.T, c *cluster, root *api.StacksNetwork)
 		want   string
 	}{
 		"funded": {},
@@ -430,20 +502,36 @@ func TestMinersFundedRequiresAMatureOutputPerFrozenMiner(t *testing.T) {
 			change: func(t *testing.T, u *unstructured.Unstructured) {
 				set(t, u, wallet(true, 0), "status", "observation", "wallets")
 			},
-			want: "miner wallets miner-wallet have no mature output",
+			want: short,
 		},
 		"wallet not ready": {
 			change: func(t *testing.T, u *unstructured.Unstructured) {
 				set(t, u, wallet(false, 3), "status", "observation", "wallets")
 			},
-			want: "miner wallets miner-wallet have no mature output",
+			want: short,
 		},
 		// Only selected nodes count: a removed node's last observation is not the chain.
 		"observed on a removed node only": {
 			change: func(t *testing.T, u *unstructured.Unstructured) {
 				set(t, u, "gone-uid", "spec", "participant", "uid")
 			},
-			want: "miner wallets miner-wallet have no mature output",
+			want: short,
+		},
+		// Restore reads the frozen nodes only, and a late node's volume is not archived.
+		"observed on a late node only": {
+			change: func(t *testing.T, u *unstructured.Unstructured) {
+				set(t, u, wallet(true, 0), "status", "observation", "wallets")
+			},
+			add:  late,
+			want: short,
+		},
+		"funded on a frozen node, a late node as well": {add: late},
+		// An observation of another block is not the chain the archives hold.
+		"observed at another tip": {
+			change: func(t *testing.T, u *unstructured.Unstructured) {
+				set(t, u, "other-tip", "status", "observation", "tip")
+			},
+			want: short,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -451,7 +539,10 @@ func TestMinersFundedRequiresAMatureOutputPerFrozenMiner(t *testing.T) {
 			if tc.change != nil {
 				update(t, c, executionResource, "exec-btc-01", func(u *unstructured.Unstructured) { tc.change(t, u) })
 			}
-			err := c.minersFunded(context.Background(), root)
+			if tc.add != nil {
+				tc.add(t, c, root)
+			}
+			err := c.minersFunded(context.Background(), root, settled)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
@@ -461,26 +552,12 @@ func TestMinersFundedRequiresAMatureOutputPerFrozenMiner(t *testing.T) {
 
 // The stop applies only to the network capture verified; a refused stop leaves it Paused.
 func TestStopIfAppliesOnlyToTheVerifiedNetwork(t *testing.T) {
-	paused := func(t *testing.T) (*cluster, *api.StacksNetwork, stopRecord) {
-		t.Helper()
-		c, root := fakeSource(t, nil)
-		_, _, writers := readCohort(t, c, root)
-		ctx := context.Background()
-		if err := c.pause(ctx, root); err != nil {
-			t.Fatal(err)
-		}
-		verified, err := c.network(ctx, networkUID, "network")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c, verified, validRecord(writers)
-	}
 	for name, change := range map[string]func(u *unstructured.Unstructured){
 		"spec changed":     func(u *unstructured.Unstructured) { u.SetGeneration(u.GetGeneration() + 1) },
 		"no longer paused": func(u *unstructured.Unstructured) { set(t, u, "Running", "spec", "operation") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, verified, record := paused(t)
+			c, verified, _, record := pausedSource(t)
 			update(t, c, networkResource, "network", change)
 			ctx := context.Background()
 			if err := c.stopIf(ctx, verified, record); err == nil || !strings.Contains(err.Error(), "still Paused") {
@@ -495,52 +572,116 @@ func TestStopIfAppliesOnlyToTheVerifiedNetwork(t *testing.T) {
 			}
 		})
 	}
-	t.Run("unchanged, keeping other annotations", func(t *testing.T) {
-		c, verified, record := paused(t)
-		update(t, c, networkResource, "network", func(u *unstructured.Unstructured) {
-			u.SetAnnotations(map[string]string{"keep": "me"})
+	// Metadata and status writes leave the verified spec in place: the stop retries on a fresh read
+	// and keeps what they added, including the first annotation of a network that had none.
+	for name, tc := range map[string]struct {
+		before, after map[string]string
+	}{
+		"annotations at verification":         {before: map[string]string{"keep": "me"}},
+		"annotation added after verification": {after: map[string]string{"keep": "me"}},
+		"annotation added to existing ones": {
+			before: map[string]string{"keep": "me"}, after: map[string]string{"keep": "me", "also": "this"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, verified, _, record := pausedSource(t)
+			ctx := context.Background()
+			if tc.before != nil {
+				update(t, c, networkResource, "network", func(u *unstructured.Unstructured) {
+					u.SetAnnotations(tc.before)
+				})
+				var err error
+				if verified, err = c.network(ctx, networkUID, "network"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := tc.before
+			if tc.after != nil {
+				update(t, c, networkResource, "network", func(u *unstructured.Unstructured) {
+					u.SetAnnotations(tc.after)
+				})
+				want = tc.after
+			}
+			if err := c.stopIf(ctx, verified, record); err != nil {
+				t.Fatal(err)
+			}
+			got, kept := storedRecord(t, c)
+			for k, v := range want {
+				if got.Annotations[k] != v {
+					t.Fatalf("annotation %s lost: %v", k, got.Annotations)
+				}
+			}
+			if got.Spec.Operation != api.NetworkOperationStopped || !reflect.DeepEqual(kept, record) {
+				t.Fatalf("network %s, stop record %+v", got.Spec.Operation, kept)
+			}
 		})
-		verified.Annotations = map[string]string{"keep": "me"}
-		ctx := context.Background()
-		if err := c.stopIf(ctx, verified, record); err != nil {
-			t.Fatal(err)
-		}
-		got, err := c.network(ctx, networkUID, "network")
-		if err != nil {
-			t.Fatal(err)
-		}
-		resumed, err := checkResumable(got)
-		if err != nil || !reflect.DeepEqual(resumed, record) || got.Annotations["keep"] != "me" {
-			t.Fatalf("stop record %+v, %v; annotations %v", resumed, err, got.Annotations)
-		}
-	})
+	}
 }
 
-// An image admitted between the verification and the stop may have rolled the actor first: its
-// writer is unknown, and the refusal stays on the network so a resume refuses as well.
-func TestWritersUnchangedMarksAChangedWriterUnverified(t *testing.T) {
-	ctx := context.Background()
-	c, root := fakeSource(t, nil)
-	members, _, writers := readCohort(t, c, root)
-	record := validRecord(writers)
-	if err := c.writersUnchanged(ctx, root, members, record); err != nil {
-		t.Fatalf("unchanged writers refused: %v", err)
+// The stop writes its record unconfirmed: until capture checks the writers again, neither a
+// concurrent resume nor a retry after an interruption may export the data.
+func TestConfirmWritersConfirmsTheStopRecordOnlyForUnchangedWriters(t *testing.T) {
+	stop := func(t *testing.T) (*cluster, *api.StacksNetwork, []member, stopRecord) {
+		t.Helper()
+		c, verified, members, record := pausedSource(t)
+		if err := c.stopIf(context.Background(), verified, record); err != nil {
+			t.Fatal(err)
+		}
+		return c, verified, members, record
 	}
-	update(t, c, participantResource, "p-node-01", func(u *unstructured.Unstructured) {
-		set(t, u, "stacks-node:3.2", "status", "admission", "configuration", "stacksNode", "image")
+	t.Run("unchanged", func(t *testing.T) {
+		c, root, members, record := stop(t)
+		got, _ := storedRecord(t, c)
+		if _, err := checkResumable(got); err == nil || !strings.Contains(err.Error(), "has not confirmed") {
+			t.Fatalf("resume before confirmation: %v", err)
+		}
+		if err := c.confirmWriters(context.Background(), root, members, record); err != nil {
+			t.Fatal(err)
+		}
+		got, kept := storedRecord(t, c)
+		record.Confirmed = true
+		resumed, err := checkResumable(got)
+		if err != nil || !reflect.DeepEqual(resumed, record) || !reflect.DeepEqual(kept, record) {
+			t.Fatalf("confirmed record %+v, resumed %+v, %v", kept, resumed, err)
+		}
 	})
-	err := c.writersUnchanged(ctx, root, members, record)
-	if err == nil || !strings.Contains(err.Error(), "node-01 (stacks-node:3.1, now stacks-node:3.2)") {
-		t.Fatalf("got %v", err)
-	}
-	got, err := c.network(ctx, networkUID, "network")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got.Spec.Operation = api.NetworkOperationStopped
-	if _, err = checkResumable(got); err == nil || !strings.Contains(err.Error(), "could not confirm the image") {
-		t.Fatalf("resume of an unverified stop: %v", err)
-	}
+	// An image admitted between the verification and the stop may have rolled the actor first: its
+	// writer is unknown, and the refusal stays on the network so a resume refuses as well.
+	t.Run("changed writer", func(t *testing.T) {
+		c, root, members, record := stop(t)
+		update(t, c, participantResource, "p-node-01", func(u *unstructured.Unstructured) {
+			set(t, u, "stacks-node:3.2", "status", "admission", "configuration", "stacksNode", "image")
+		})
+		err := c.confirmWriters(context.Background(), root, members, record)
+		if err == nil || !strings.Contains(err.Error(), "node-01 (stacks-node:3.1, now stacks-node:3.2)") {
+			t.Fatalf("got %v", err)
+		}
+		got, kept := storedRecord(t, c)
+		if kept.Confirmed || kept.Unverified == "" {
+			t.Fatalf("stop record %+v", kept)
+		}
+		if _, err = checkResumable(got); err == nil || !strings.Contains(err.Error(), "could not confirm the image") {
+			t.Fatalf("resume of an unverified stop: %v", err)
+		}
+	})
+	// The confirmation replaces only the record this capture wrote.
+	t.Run("record replaced", func(t *testing.T) {
+		c, root, members, record := stop(t)
+		update(t, c, networkResource, "network", func(u *unstructured.Unstructured) {
+			u.SetAnnotations(map[string]string{captureAnnotation: "other"})
+		})
+		err := c.confirmWriters(context.Background(), root, members, record)
+		if err == nil || !strings.Contains(err.Error(), "the stop record changed") {
+			t.Fatalf("got %v", err)
+		}
+		if got, _ := c.network(
+			context.Background(),
+			networkUID,
+			"network",
+		); got.Annotations[captureAnnotation] != "other" {
+			t.Fatalf("record overwritten: %v", got.Annotations)
+		}
+	})
 }
 
 // operating stands in for the operator while stopStill runs: a network reports the phase of its
@@ -606,6 +747,8 @@ func stopStillOn(t *testing.T, c *cluster, root *api.StacksNetwork) (stopRecord,
 	return stopStill(ctx, c, r, root, members, participants, &out, func(string, string) {})
 }
 
+// The stop records the settled tips and verified writers unconfirmed. A capture interrupted before
+// it confirms them leaves a network a resume refuses, as does a resume that starts meanwhile.
 func TestStopStillStopsTheVerifiedNetworkWithItsWriters(t *testing.T) {
 	c, root := fakeSource(t, nil)
 	operating(t, c, nil)
@@ -613,49 +756,79 @@ func TestStopStillStopsTheVerifiedNetworkWithItsWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.network(context.Background(), networkUID, "network")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kept stopRecord
-	if err = json.Unmarshal([]byte(got.Annotations[captureAnnotation]), &kept); err != nil {
-		t.Fatal(err)
-	}
-	if got.Spec.Operation != api.NetworkOperationStopped || !reflect.DeepEqual(kept, record) ||
-		len(record.Writers) != 3 || record.Bitcoin.Height != 217 || record.Stacks.IndexBlockID != "index" {
+	got, kept := storedRecord(t, c)
+	if got.Spec.Operation != api.NetworkOperationStopped || !reflect.DeepEqual(kept, record) || kept.Confirmed ||
+		len(record.Writers) != 3 || record.Bitcoin.Height != 217 || record.Stacks.IndexBlockID != indexBlock {
 		t.Fatalf("network %s, record %+v, kept %+v", got.Spec.Operation, record, kept)
+	}
+	resume := request{Network: "network", NetworkUID: networkUID, Output: t.TempDir(), Resume: true}
+	_, err = capture(context.Background(), c, resume, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "has not confirmed the images") {
+		t.Fatalf("resumed an unconfirmed stop: %v", err)
 	}
 }
 
-// A signer that joins while capture waits for a height adds weight the snapshot would miss. The
-// capture must refuse before the terminal stop and leave the source able to run again.
-func TestStopStillLeavesTheSourceRecoverableWhenMembershipChangesDuringTheWait(t *testing.T) {
-	c, root := fakeSource(t, nil)
-	operating(t, c, func(reads int) {
-		if reads != 1 {
-			return
-		}
-		update(t, c, networkResource, "network", func(u *unstructured.Unstructured) {
-			participants, _, _ := unstructured.NestedSlice(u.Object, "spec", "participants")
-			participants = append(participants, map[string]any{"name": "late-01", "kind": "StacksSigner"})
-			set(t, u, participants, "spec", "participants")
-			identities, _, _ := unstructured.NestedSlice(u.Object, "status", "identities")
-			identities = append(identities, map[string]any{"name": "late-01", "uid": "late-01-uid"})
-			set(t, u, identities, "status", "identities")
-			u.SetGeneration(u.GetGeneration() + 1)
+// A consensus participant that joins or leaves while capture waits for a height changes the signer
+// set the snapshot would carry. The capture must refuse before the terminal stop and leave the
+// source able to run again.
+func TestStopStillLeavesTheSourceRecoverableWhenTheCohortChangesDuringTheWait(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, u *unstructured.Unstructured)
+		want   string
+	}{
+		"a signer joins": {
+			change: func(t *testing.T, u *unstructured.Unstructured) {
+				participants, _, _ := unstructured.NestedSlice(u.Object, "spec", "participants")
+				participants = append(participants, map[string]any{"name": "late-01", "kind": "StacksSigner"})
+				set(t, u, participants, "spec", "participants")
+				identities, _, _ := unstructured.NestedSlice(u.Object, "status", "identities")
+				identities = append(identities, map[string]any{"name": "late-01", "uid": "late-01-uid"})
+				set(t, u, identities, "status", "identities")
+			},
+			want: "signers or stackers late-01 joined after initialization",
+		},
+		// The removal is admitted while the signer's child and its ready status still exist.
+		"an initial signer leaves": {
+			change: func(t *testing.T, u *unstructured.Unstructured) {
+				participants, _, _ := unstructured.NestedSlice(u.Object, "spec", "participants")
+				kept := participants[:0]
+				for _, p := range participants {
+					if p.(map[string]any)["name"] != "signer-01" {
+						kept = append(kept, p)
+					}
+				}
+				set(t, u, kept, "spec", "participants")
+			},
+			want: "initial participants signer-01 are removed, replaced or being removed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, root := fakeSource(t, nil)
+			operating(t, c, func(reads int) {
+				if reads != 1 {
+					return
+				}
+				update(t, c, networkResource, "network", func(u *unstructured.Unstructured) {
+					tc.change(t, u)
+					u.SetGeneration(u.GetGeneration() + 1)
+				})
+			})
+			_, err := stopStillOn(t, c, root)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "still Paused") {
+				t.Fatalf("got %v", err)
+			}
+			got, err := c.network(context.Background(), networkUID, "network")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Spec.Operation != api.NetworkOperationPaused || got.Annotations[captureAnnotation] != "" {
+				t.Fatalf(
+					"source not left recoverable: operation %s, annotations %v",
+					got.Spec.Operation,
+					got.Annotations,
+				)
+			}
 		})
-	})
-	_, err := stopStillOn(t, c, root)
-	if err == nil || !strings.Contains(err.Error(), "signers or stackers late-01 joined after initialization") ||
-		!strings.Contains(err.Error(), "still Paused") {
-		t.Fatalf("got %v", err)
-	}
-	got, err := c.network(context.Background(), networkUID, "network")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Spec.Operation != api.NetworkOperationPaused || got.Annotations[captureAnnotation] != "" {
-		t.Fatalf("source not left recoverable: operation %s, annotations %v", got.Spec.Operation, got.Annotations)
 	}
 }
 
@@ -740,7 +913,7 @@ func TestClusterRefusesChangedIdentities(t *testing.T) {
 func TestStopRecordsWhatAResumeExportsFrom(t *testing.T) {
 	c, root := fakeSource(t, nil)
 	ctx := context.Background()
-	_, _, writers := readCohort(t, c, root)
+	members, _, writers := readCohort(t, c, root)
 	record := validRecord(writers)
 	if _, err := checkResumable(root); err == nil {
 		t.Fatal("a running network was accepted for resume")
@@ -755,6 +928,10 @@ func TestStopRecordsWhatAResumeExportsFrom(t *testing.T) {
 	if err = c.stopIf(ctx, verified, record); err != nil {
 		t.Fatal(err)
 	}
+	if err = c.confirmWriters(ctx, root, members, record); err != nil {
+		t.Fatal(err)
+	}
+	record.Confirmed = true
 	got, err := c.network(ctx, networkUID, "network")
 	if err != nil {
 		t.Fatal(err)
@@ -772,7 +949,8 @@ func TestStopRecordsWhatAResumeExportsFrom(t *testing.T) {
 		}
 		return string(b)
 	}
-	unverified, unwritten := record, record
+	unverified, unwritten, pending := record, record, record
+	pending.Confirmed = false
 	unverified.Unverified = "actor images changed during the stop"
 	unwritten.Writers = nil
 	for name, annotations := range map[string]map[string]string{
@@ -781,6 +959,7 @@ func TestStopRecordsWhatAResumeExportsFrom(t *testing.T) {
 		"not a tip record":   {captureAnnotation: "yes"},
 		"writer unconfirmed": {captureAnnotation: encoded(unverified)},
 		"no writers":         {captureAnnotation: encoded(unwritten)},
+		"not confirmed":      {captureAnnotation: encoded(pending)},
 	} {
 		stopped := got.DeepCopy()
 		stopped.Annotations = annotations

@@ -96,6 +96,9 @@ func capture(ctx context.Context, c *cluster, r request, progress func(string)) 
 		}
 	} else {
 		// Checked early to fail before any wait, and again on a fresh read before the stop.
+		if err = initialPresent(root, members); err != nil {
+			return out, err
+		}
 		if err = lateConsensus(root, members); err != nil {
 			return out, err
 		}
@@ -106,9 +109,10 @@ func capture(ctx context.Context, c *cluster, r request, progress func(string)) 
 		if record, err = stopStill(ctx, c, r, root, members, participants, &out, mark); err != nil {
 			return out, err
 		}
-		if err = c.writersUnchanged(ctx, root, members, record); err != nil {
+		if err = c.confirmWriters(ctx, root, members, record); err != nil {
 			return out, err
 		}
+		mark("confirmed", "stop record confirmed; exporting actor volumes")
 	}
 	if err = exportArchives(ctx, c, r, members, participants, &out, progress); err != nil {
 		return out, fmt.Errorf(
@@ -122,7 +126,8 @@ func capture(ctx context.Context, c *cluster, r request, progress func(string)) 
 
 // stopStill optionally waits for a Bitcoin height, pauses the network until its chain is still,
 // checks the network again, then stops it on the condition that nothing changed since, recording
-// the settled tips and each actor's writer on the network for a later resume.
+// the settled tips and each actor's writer on the network, unconfirmed until capture checks the
+// writers again.
 func stopStill(
 	ctx context.Context,
 	c *cluster,
@@ -137,7 +142,7 @@ func stopStill(
 		return stopRecord{}, err
 	}
 	record := stopRecord{Bitcoin: out.Bitcoin, Stacks: out.Stacks}
-	verified, writers, err := c.verifyBeforeStop(ctx, r, participants)
+	verified, writers, err := c.verifyBeforeStop(ctx, r, participants, record.Bitcoin)
 	if err != nil {
 		return record, fmt.Errorf("%w; the network is still Paused: set spec.operation to Running to resume it", err)
 	}
@@ -148,7 +153,7 @@ func stopStill(
 	if err = c.waitPhase(ctx, r.NetworkUID, r.Network, api.NetworkPhaseStopped); err != nil {
 		return record, err
 	}
-	mark("stopped", "network Stopped; exporting actor volumes")
+	mark("stopped", "network Stopped; confirming the actor writers")
 	return record, nil
 }
 

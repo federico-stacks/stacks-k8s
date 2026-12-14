@@ -51,10 +51,11 @@ GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > report.jso
    cohort. It refuses accounts with generated keys, including accounts funded only by
    `spec.genesis.allocations`: a restoring network must import the same keys to reproduce
    the cohort's public identities and the genesis balances. It also refuses, before
-   anything stops, ephemeral actor storage (stopping deletes it) and signers, stackers
-   or removed participants outside the initial cohort (the restored signer set could
-   miss their weight), and stackers whose stake changed after initialization (the
-   snapshot records the initial stake).
+   anything stops, ephemeral actor storage (stopping deletes it), initial participants
+   that are removed, replaced or being removed, signers, stackers or removed participants
+   outside the initial cohort (the restored signer set could miss their weight), and
+   stackers whose stake changed after initialization (the snapshot records the initial
+   stake).
 2. Optionally waits for `bitcoinHeight`, then sets `spec.operation: Paused` and waits
    for phase `Paused`. Bitcoin production stops; nodes keep running.
 3. Waits until the chain is still: the observation of every selected Bitcoin node and
@@ -62,18 +63,21 @@ GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > report.jso
    chain agree. Records of removed Bitcoin nodes are skipped.
    It records the Bitcoin and Stacks tips from these status observations.
 4. Reads the network and its cohort again and repeats every check of step 1, since
-   participants can join and policies change while capture waits. It also requires
-   each frozen miner wallet to be ready with a mature output (a restore waits for one
-   before its first block), and each archived actor to run its admitted policy
+   participants can join or leave and policies change while capture waits. It also
+   requires each frozen miner wallet to be ready with a mature output on an initial
+   Bitcoin node at the settled tip (a restore waits for one on those nodes before its
+   first block), and each archived actor to run its admitted policy
    (`WorkloadReady`), which makes its admitted image the writer of its data. A refusal
    here leaves the network `Paused`.
 5. Sets `spec.operation: Stopped` with a JSON patch that applies only if the network's
    UID, generation and `Paused` operation are those just verified, and waits for phase
-   `Stopped`. The same patch records the tips and each actor's image in the network's
-   `snapshot.stacks.org/capture` annotation, for a resume. Actor volumes stay. It then
-   re-reads the actor images: if one changed between the check and the stop, its Pod
-   may have rolled first, so the record is marked unverified and the export refused,
-   then and on any resume.
+   `Stopped`. A write that left the spec in place, such as another annotation, is read
+   again and the stop retried without losing it. The same patch records the tips and
+   each actor's image, unconfirmed, in the network's `snapshot.stacks.org/capture`
+   annotation. Actor volumes stay. It then re-reads the actor images and marks the
+   record confirmed only if none changed; if one did, its Pod may have rolled before the
+   stop, so the record is marked unverified and the export refused, then and on any
+   resume. The export starts only once the confirmation is stored.
 6. For each actor volume, creates a Pod with the actor's resource bounds and tolerations
    that mounts it read-only and streams `tar` out of it over `exec`. Locally, it gzips
    the stream, computes its sha256 and drops:
@@ -89,10 +93,12 @@ GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > report.jso
 7. Writes `snapshot.yaml` and `Dockerfile`, and prints a report with the tips, archive
    checksums and step times. None of them contains keys.
 
-With `resume`, capture requires a `Stopped` network carrying a verified record, skips
+With `resume`, capture requires a `Stopped` network carrying a confirmed record, skips
 steps 2 to 5, and exports into the new output directory with the images the record
 names as each archive's writer, not the current admission. A failure before the stop
-leaves the network `Paused`; set it back to `Running` to keep using it.
+leaves the network `Paused`; set it back to `Running` to keep using it. A capture
+interrupted between the stop and the confirmation leaves a record no resume accepts:
+capture another source.
 
 Only the initial cohort is captured. Participants that joined later are not part of the
 snapshot; add them to the restored network after it initializes.

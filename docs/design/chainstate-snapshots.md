@@ -121,15 +121,19 @@ Capture requires an `Initialized` network and stops it, since `Stopped` is
 terminal: pause, wait until every Bitcoin and Stacks tip is still, read the network
 and cohort again and repeat every check, then stop with a JSON patch conditional on
 the verified UID, generation and `Paused` operation, and export each actor volume
-through a read-only, unprivileged Pod. The stop records the tips and each actor's
-writer image in an annotation; a resumed export uses that record, and refuses it if
-an image changed between the check and the stop. The writer is the admitted image
-of an actor that reports `WorkloadReady` under its admitted policy. Capture also
-requires a mature output on every frozen miner wallet, which a restore needs before
-its first block. Only the initial cohort is captured. The contract set's registry is
-taken from the frozen requirement, which is what the chain holds. The
-export rejects links, devices, paths outside the data root and streams that end
-before tar's end-of-archive marker. See the
+through a read-only, unprivileged Pod. The re-check refuses an initial participant
+that is removed, replaced or being removed, whose child and ready status can outlive
+the removal for a while. The stop records the tips and each actor's writer image in
+an annotation, unconfirmed; once `Stopped`, capture re-reads the images and confirms
+the record only if none changed, otherwise marks it unverified. Only a confirmed record
+is exported, by the capture itself or a resume, so an interruption before confirmation
+needs a new capture. The writer is the admitted image of an actor that reports
+`WorkloadReady` under its admitted policy. Capture also requires a mature output on
+every frozen miner wallet, observed on the frozen Bitcoin nodes at the settled tip:
+restore checks those nodes before its first block. Only the initial cohort is
+captured. The contract set's registry is taken from the frozen requirement, which
+is what the chain holds. The export rejects links, devices, paths outside the data
+root and streams that end before tar's end-of-archive marker. See the
 [tool README](../../tools/stacks-snapshot/README.md) for the request, steps and RBAC.
 
 ## Failure reasons

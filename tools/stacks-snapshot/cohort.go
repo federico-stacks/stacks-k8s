@@ -138,6 +138,36 @@ func lateConsensus(root *api.StacksNetwork, members []member) error {
 	return nil
 }
 
+// initialPresent requires every initial participant to stay selected under its frozen identity. The
+// cohort is read from the frozen genesis, so a removal in progress still finds the participant
+// ready; a restored network would then carry a signer, miner or node the source was dropping.
+func initialPresent(root *api.StacksNetwork, members []member) error {
+	selected := map[string]api.ParticipantKind{}
+	for _, entry := range root.Spec.Participants {
+		selected[entry.Name] = entry.Kind
+	}
+	identities := map[string]api.InstanceIdentity{}
+	for _, id := range root.Status.Identities {
+		identities[id.Name] = id
+	}
+	var leaving []string
+	for _, m := range members {
+		name := m.participant.Spec.ParticipantName
+		kind, isSelected := selected[name]
+		id, known := identities[name]
+		if !isSelected || kind != m.requirement.Kind || !known || id.UID != m.requirement.Participant.UID ||
+			id.Removing || m.participant.DeletionTimestamp != nil {
+			leaving = append(leaving, name)
+		}
+	}
+	if len(leaving) > 0 {
+		sort.Strings(leaving)
+		return fmt.Errorf("initial participants %s are removed, replaced or being removed; a snapshot restores "+
+			"the whole initial cohort, so capture a network that keeps it", strings.Join(leaving, ", "))
+	}
+	return nil
+}
+
 // initialStake refuses a source whose stackers changed their stake after initialization. The
 // snapshot records the stake frozen in the genesis, so a restoring network that declares the
 // source's current stake fails validation, and one that declares the initial stake starts its
