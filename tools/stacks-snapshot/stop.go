@@ -265,6 +265,10 @@ func (c *cluster) minersFunded(ctx context.Context, root *api.StacksNetwork, set
 // network verified: the API server refuses it if the network was recreated, its spec changed
 // (generation) or it left Paused since. A write that left the spec in place, such as a status update
 // or another annotation, is read again and the stop retried, keeping what that write added.
+//
+// A failed patch may still have applied, its response lost on the way back: the network read again
+// decides. Stopped with this capture's own record means the stop took effect; any other outcome is
+// reported as read, or as unknown if the network cannot be read.
 func (c *cluster) stopIf(ctx context.Context, verified *api.StacksNetwork, record stopRecord) error {
 	value, err := json.Marshal(record)
 	if err != nil {
@@ -275,17 +279,39 @@ func (c *cluster) stopIf(ctx context.Context, verified *api.StacksNetwork, recor
 		if err = c.patchStop(ctx, verified, current, string(value)); err == nil {
 			return nil
 		}
-		if attempt == stopAttempts {
-			break
+		now, readErr := c.network(ctx, string(verified.UID), verified.Name)
+		switch {
+		case readErr != nil:
+			return fmt.Errorf("stop the network: %w; reading it again failed (%w), so whether it stopped is "+
+				"unknown: check its spec.operation before resuming it or capturing again", err, readErr)
+		case now.Spec.Operation == api.NetworkOperationStopped &&
+			now.Annotations[captureAnnotation] == string(value):
+			return nil
+		case now.Generation != verified.Generation || now.Spec.Operation != api.NetworkOperationPaused ||
+			attempt == stopAttempts:
+			return stopRefused(err, verified, now)
 		}
-		next, readErr := c.network(ctx, string(verified.UID), verified.Name)
-		if readErr != nil || next.Generation != verified.Generation ||
-			next.Spec.Operation != api.NetworkOperationPaused {
-			break
-		}
-		current = next
+		current = now
 	}
-	return fmt.Errorf("stop the network: %w; it changed after capture verified it and is still Paused", err)
+}
+
+// stopRefused explains a stop that did not take effect from the network as read after it, so it
+// never claims an operation it did not observe.
+func stopRefused(err error, verified, now *api.StacksNetwork) error {
+	switch {
+	case now.Spec.Operation == api.NetworkOperationStopped:
+		return fmt.Errorf("stop the network: %w; it was Stopped after capture verified it, but not with this "+
+			"capture's record, and Stopped is terminal: capture another network", err)
+	case now.Spec.Operation != api.NetworkOperationPaused:
+		return fmt.Errorf("stop the network: %w; it changed after capture verified it and is now %s", err,
+			now.Spec.Operation)
+	case now.Generation != verified.Generation:
+		return fmt.Errorf("stop the network: %w; its spec changed after capture verified it and it is still "+
+			"Paused: set spec.operation to Running to resume it", err)
+	default:
+		return fmt.Errorf("stop the network: %w; it kept changing while capture retried the stop and it is "+
+			"still Paused: set spec.operation to Running to resume it", err)
+	}
 }
 
 // patchStop sends one stop patch conditional on the verified spec. The record joins the annotations

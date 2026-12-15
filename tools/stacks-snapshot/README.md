@@ -72,7 +72,10 @@ GOWORK=off go -C tools/stacks-snapshot run . capture < capture.json > report.jso
 5. Sets `spec.operation: Stopped` with a JSON patch that applies only if the network's
    UID, generation and `Paused` operation are those just verified, and waits for phase
    `Stopped`. A write that left the spec in place, such as another annotation, is read
-   again and the stop retried without losing it. The same patch records the tips and
+   again and the stop retried without losing it. A failed patch may still have applied,
+   so the network read after it decides: `Stopped` with this capture's record counts as
+   the stop; otherwise the error names the operation read, or says the outcome is
+   unknown if the network cannot be read. The same patch records the tips and
    each actor's image, unconfirmed, in the network's `snapshot.stacks.org/capture`
    annotation. Actor volumes stay. It then re-reads the actor images and marks the
    record confirmed only if none changed; if one did, its Pod may have rolled before the

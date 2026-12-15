@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -552,15 +553,24 @@ func TestMinersFundedRequiresAMatureOutputPerFrozenMiner(t *testing.T) {
 
 // The stop applies only to the network capture verified; a refused stop leaves it Paused.
 func TestStopIfAppliesOnlyToTheVerifiedNetwork(t *testing.T) {
-	for name, change := range map[string]func(u *unstructured.Unstructured){
-		"spec changed":     func(u *unstructured.Unstructured) { u.SetGeneration(u.GetGeneration() + 1) },
-		"no longer paused": func(u *unstructured.Unstructured) { set(t, u, "Running", "spec", "operation") },
+	for name, tc := range map[string]struct {
+		change func(u *unstructured.Unstructured)
+		want   string
+	}{
+		"spec changed": {
+			change: func(u *unstructured.Unstructured) { u.SetGeneration(u.GetGeneration() + 1) },
+			want:   "spec changed after capture verified it and it is still Paused",
+		},
+		"no longer paused": {
+			change: func(u *unstructured.Unstructured) { set(t, u, "Running", "spec", "operation") },
+			want:   "is now Running",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, verified, _, record := pausedSource(t)
-			update(t, c, networkResource, "network", change)
+			update(t, c, networkResource, "network", tc.change)
 			ctx := context.Background()
-			if err := c.stopIf(ctx, verified, record); err == nil || !strings.Contains(err.Error(), "still Paused") {
+			if err := c.stopIf(ctx, verified, record); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("stopped a changed network: %v", err)
 			}
 			got, err := c.network(ctx, networkUID, "network")
@@ -615,6 +625,95 @@ func TestStopIfAppliesOnlyToTheVerifiedNetwork(t *testing.T) {
 				t.Fatalf("network %s, stop record %+v", got.Spec.Operation, kept)
 			}
 		})
+	}
+}
+
+// A stop patch can fail after the API server applied it, its response lost on the way back. The
+// network read again decides: Stopped with this capture's record is the stop taking effect, and the
+// error never claims an operation it did not read.
+func TestStopIfDecidesALostResponseFromTheNetworkReadAgain(t *testing.T) {
+	lost := errors.New("connection reset by peer")
+	for name, tc := range map[string]struct {
+		// patch runs in place of the API server's answer to the stop patch.
+		patch func(t *testing.T, c *cluster, apply func() error)
+		// readFails makes every read of the network fail after the patch.
+		readFails bool
+		want      string
+		operation api.NetworkOperation
+	}{
+		"applied": {
+			patch:     func(t *testing.T, _ *cluster, apply func() error) { mustApply(t, apply) },
+			operation: api.NetworkOperationStopped,
+		},
+		"stopped by another writer": {
+			patch: func(t *testing.T, c *cluster, _ func() error) {
+				update(t, c, networkResource, "network", func(u *unstructured.Unstructured) {
+					set(t, u, "Stopped", "spec", "operation")
+					u.SetAnnotations(map[string]string{captureAnnotation: "other"})
+				})
+			},
+			want:      "Stopped after capture verified it, but not with this capture's record",
+			operation: api.NetworkOperationStopped,
+		},
+		"outcome unknown": {
+			patch:     func(t *testing.T, _ *cluster, apply func() error) { mustApply(t, apply) },
+			readFails: true,
+			want:      "whether it stopped is unknown",
+			operation: api.NetworkOperationStopped,
+		},
+		"not applied, then retried": {
+			patch:     func(*testing.T, *cluster, func() error) {},
+			operation: api.NetworkOperationStopped,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, verified, _, record := pausedSource(t)
+			fake := c.dynamic.(*dynamicfake.FakeDynamicClient)
+			patches := 0
+			fake.PrependReactor("patch", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if patches++; patches > 1 {
+					return false, nil, nil
+				}
+				tc.patch(t, c, func() error {
+					_, _, err := k8stesting.ObjectReaction(fake.Tracker())(action)
+					return err
+				})
+				if tc.readFails {
+					fake.PrependReactor("get", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+						return true, nil, lost
+					})
+				}
+				return true, nil, lost
+			})
+			err := c.stopIf(context.Background(), verified, record)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			if err != nil && strings.Contains(err.Error(), "Paused") {
+				t.Fatalf("claimed a Paused network that was not read as Paused: %v", err)
+			}
+			// The tracker holds what the API server stored, past the failing reads.
+			obj, err := fake.Tracker().Get(networkResource, c.namespace, "network")
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := obj.(*unstructured.Unstructured)
+			operation, _, _ := unstructured.NestedString(u.Object, "spec", "operation")
+			if api.NetworkOperation(operation) != tc.operation {
+				t.Fatalf("network %s, want %s", operation, tc.operation)
+			}
+			if own, _ := json.Marshal(record); tc.want == "" && u.GetAnnotations()[captureAnnotation] != string(own) {
+				t.Fatalf("stopped without this capture's record: %v", u.GetAnnotations())
+			}
+		})
+	}
+}
+
+// mustApply applies the intercepted patch through the fake API server's tracker.
+func mustApply(t *testing.T, apply func() error) {
+	t.Helper()
+	if err := apply(); err != nil {
+		t.Fatal(err)
 	}
 }
 
