@@ -64,3 +64,49 @@ func TestInvalidSigningInputs(t *testing.T) {
 		t.Fatal("accepted tampered identity")
 	}
 }
+
+func TestPublicationPayloadForms(t *testing.T) {
+	o := Options{
+		Version:           Testnet,
+		ChainID:           0x80000000,
+		PostConditionMode: Deny,
+		PrivateKey:        strings.Repeat("0", 63) + "101",
+	}
+	name, source := "sample", "(ok u1)"
+	// Name length 6, then the 4-byte source length 7.
+	body := append(append([]byte{6}, name...), 0, 0, 0, 7)
+	body = append(body, source...)
+	for _, tc := range []struct {
+		form    string
+		sign    func() (Transaction, error)
+		payload []byte
+	}{
+		// The unversioned form is payload 0x01 with no Clarity version byte.
+		{
+			"unversioned",
+			func() (Transaction, error) { return DeployUnversioned(o, name, source) },
+			append([]byte{1}, body...),
+		},
+		{"versioned", func() (Transaction, error) { return Deploy(o, name, source, 6) }, append([]byte{6, 6}, body...)},
+	} {
+		tx, e := tc.sign()
+		if e != nil {
+			t.Fatal(e)
+		}
+		// The payload ends the transaction, after an empty post-condition list.
+		want := append([]byte{0, 0, 0, 0}, tc.payload...)
+		if len(tx.Bytes) < len(want) || string(tx.Bytes[len(tx.Bytes)-len(want):]) != string(want) || !Valid(tx) {
+			t.Fatalf("%s publication payload: %x", tc.form, tx.Bytes)
+		}
+	}
+	for _, bad := range []struct{ name, source string }{
+		{"invalid/name", source},
+		{name, ""},
+		{name, "(ok \"\u00e9\")"},
+		{name, strings.Repeat("a", 131073)},
+	} {
+		if _, e := DeployUnversioned(o, bad.name, bad.source); e == nil {
+			t.Fatalf("accepted invalid unversioned publication %q", bad.name)
+		}
+	}
+}

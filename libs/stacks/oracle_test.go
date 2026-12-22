@@ -88,7 +88,7 @@ func TestStacksJSOracle(t *testing.T) {
 	if e = json.Unmarshal(raw, &fixture); e != nil {
 		t.Fatal(e)
 	}
-	if fixture.Oracle != "Stacks.js 7.6.0" || len(fixture.Clarity) != 23 || len(fixture.Transactions) != 36 ||
+	if fixture.Oracle != "Stacks.js 7.6.0" || len(fixture.Clarity) != 23 || len(fixture.Transactions) != 48 ||
 		len(fixture.Signatures) != 24 {
 		t.Fatal("incomplete pinned oracle")
 	}
@@ -135,6 +135,8 @@ func TestStacksJSOracle(t *testing.T) {
 				tx, e = transaction.Call(o, in.Address, in.Contract, in.Function, args)
 			case "deploy":
 				tx, e = transaction.Deploy(o, in.Contract, in.Source, in.ClarityVersion)
+			case "deploy-unversioned":
+				tx, e = transaction.DeployUnversioned(o, in.Contract, in.Source)
 			default:
 				t.Fatal("invalid fixture")
 			}

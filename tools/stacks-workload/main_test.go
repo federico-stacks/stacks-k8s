@@ -41,9 +41,11 @@ func TestSubmitRequestModesAreExclusiveAndBounded(t *testing.T) {
 	if err := validateSubmitRequest(deployment); err == nil {
 		t.Fatal("accepted deployment with call fields")
 	}
-	call.ClarityVersion = 4
-	if err := validateSubmitRequest(call); err == nil {
-		t.Fatal("accepted call with deployment fields")
+	for _, v := range []byte{0, 4} {
+		call.ClarityVersion = explicitVersion(v)
+		if err := validateSubmitRequest(call); err == nil {
+			t.Fatalf("accepted call with clarityVersion %d", v)
+		}
 	}
 }
 

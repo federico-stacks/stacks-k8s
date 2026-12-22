@@ -108,12 +108,27 @@ func TestStartedRecordsPublicBaseInputsAndTransactionZeros(t *testing.T) {
 }
 
 func TestStartedIdentifiesDeploymentWithoutEmbeddingSource(t *testing.T) {
-	for _, version := range []byte{0, 3} {
+	for _, tc := range []struct {
+		epoch     string
+		requested *byte
+		want      float64
+		form      publicationForm
+		payload   byte
+	}{
+		{"Epoch40", nil, 4, publicationVersioned, 6},
+		{"Epoch40", explicitVersion(3), 3, publicationVersioned, 6},
+		{"Epoch41", nil, 7, publicationUnversioned, 1},
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			r := executionRequest()
 			r.Contract, r.ContractSource = "hello", "(define-public (hello) (ok true))"
 			r.Count, r.Writes, r.Reads, r.PayloadBytes, r.Function = 0, 0, 0, 0, ""
-			r.ClarityVersion = version
+			r.ClarityVersion = tc.requested
+			selected, err := resolvePublication(tc.epoch, tc.requested)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.publication = &selected
 			var output bytes.Buffer
 			client := &fakeWorkloadRPC{found: true}
 			if err := execute(t.Context(), client, r, 0, json.NewEncoder(&output)); err != nil {
@@ -122,11 +137,8 @@ func TestStartedIdentifiesDeploymentWithoutEmbeddingSource(t *testing.T) {
 			started := decodeWireEvents(t, output.Bytes())[0]
 			inputs := started["inputs"].(map[string]any)
 			deployment := inputs["deployment"].(map[string]any)
-			wantVersion := float64(version)
-			if version == 0 {
-				wantVersion = 4
-			}
-			if deployment["clarityVersion"] != wantVersion ||
+			if deployment["clarityVersion"] != tc.want || deployment["publication"] != string(tc.form) ||
+				deployment["epoch"] != tc.epoch ||
 				deployment["sourceDigest"] != "sha256:8b1bb0f6b23b36ddca734a2d7622f92ec442ddc6ddd2c7aa32f57cf46e0349c6" ||
 				started["count"] != float64(1) || inputs["contract"] != "hello" {
 				t.Fatalf("deployment identity lost: %v", started)
@@ -138,6 +150,22 @@ func TestStartedIdentifiesDeploymentWithoutEmbeddingSource(t *testing.T) {
 			if len(client.sent) != 1 {
 				t.Fatal("deployment count changed")
 			}
+			// The payload identifier follows the empty post-condition list.
+			tail := []byte{0, 0, 0, 0, tc.payload}
+			if tc.form == publicationVersioned {
+				tail = append(tail, byte(tc.want))
+			}
+			tail = append(tail, 5) // len("hello")
+			if !bytes.Contains(client.sent[0].Bytes, append(tail, r.Contract...)) {
+				t.Fatalf("%s publication payload differs", tc.form)
+			}
 		})
+	}
+	r := executionRequest()
+	r.Contract, r.ContractSource = "hello", "(define-public (hello) (ok true))"
+	r.Count, r.Writes, r.Reads, r.PayloadBytes, r.Function = 0, 0, 0, 0, ""
+	client := &fakeWorkloadRPC{found: true}
+	if err := execute(t.Context(), client, r, 0, json.NewEncoder(io.Discard)); err == nil || len(client.sent) != 0 {
+		t.Fatal("deployment executed without a resolved publication")
 	}
 }

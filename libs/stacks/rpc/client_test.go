@@ -152,6 +152,41 @@ func TestMalformedObservations(t *testing.T) {
 	}
 }
 
+func TestActiveEpochFollowsTheProcessedBitcoinHeight(t *testing.T) {
+	const epochs = `"epochs":[` +
+		`{"epoch_id":"Epoch34","start_height":162,"end_height":182,"network_epoch":13},` +
+		`{"epoch_id":"Epoch40","start_height":182,"end_height":200,"network_epoch":14},` +
+		`{"epoch_id":"Epoch41","start_height":200,"end_height":18446744073709551615,"network_epoch":15}]`
+	for _, tc := range []struct {
+		burn uint64
+		want string
+	}{{181, "Epoch34"}, {182, "Epoch40"}, {199, "Epoch40"}, {200, "Epoch41"}, {1 << 40, "Epoch41"}} {
+		c := clientFor(t, func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := fmt.Fprintf(w, `{"current_burnchain_block_height":%d,%s}`, tc.burn, epochs); err != nil {
+				t.Error(err)
+			}
+		})
+		if got, e := c.ActiveEpoch(context.Background()); e != nil || got != tc.want {
+			t.Fatalf("height %d: got %q, %v; want %s", tc.burn, got, e, tc.want)
+		}
+	}
+	for _, body := range []string{
+		`{` + epochs + `}`,
+		`{"current_burnchain_block_height":100,` + epochs + `}`,
+		`{"current_burnchain_block_height":190,"epochs":[{"epoch_id":"Epoch40","start_height":182}]}`,
+		`{"current_burnchain_block_height":190,"epochs":[]}`,
+	} {
+		c := clientFor(t, func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := io.WriteString(w, body); err != nil {
+				t.Error(err)
+			}
+		})
+		if got, e := c.ActiveEpoch(context.Background()); e == nil {
+			t.Fatalf("accepted incomplete epoch observation %s: %q", body, got)
+		}
+	}
+}
+
 func TestSubmissionAndExactInclusion(t *testing.T) {
 	tx := transaction.Transaction{Bytes: []byte{1, 2, 3}}
 	tx.TxID = transaction.ID(tx.Bytes)

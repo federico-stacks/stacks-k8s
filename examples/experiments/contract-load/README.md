@@ -3,8 +3,9 @@
 These reusable contract examples generate nested calls and map read/write load.
 They are external workload inputs, not an operator workload or scenario controller.
 
-Deploy `load-store`, `load-relay`, then `load-driver` under one funded testnet principal
-using Clarity 4. The relative contract references require these names and deployment order.
+Deploy `load-store`, `load-relay`, then `load-driver` under one funded testnet principal:
+Clarity 4 from epoch 3.3 through 4.0, unversioned (Clarity 7) from 4.1. The relative contract
+references require these names and deployment order.
 Use unused funded accounts to submit `load-driver.run2`, `run8` or `run16`.
 The repository [workload tool](../../../tools/stacks-workload/README.md) constructs,
 submits once and observes this two-list call shape without owning scenario sequencing.

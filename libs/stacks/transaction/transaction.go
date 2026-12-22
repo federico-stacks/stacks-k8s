@@ -105,9 +105,31 @@ func Call(o Options, address, contract, function string, args []clarity.Value) (
 	return sign(o, payload)
 }
 
+// Consensus payload identifiers of the two contract publication forms.
+const (
+	payloadSmartContract          byte = 1
+	payloadVersionedSmartContract byte = 6
+)
+
 // Deploy signs a versioned Clarity publication; versions 1 through 6 are supported.
+// From epoch 4.1, Core rejects every versioned publication; use DeployUnversioned there.
 func Deploy(o Options, name, source string, version byte) (Transaction, error) {
-	if !clarity.ValidContractName(name) || version < 1 || version > 6 || len(source) == 0 || len(source) > 131072 {
+	if version < 1 || version > 6 {
+		return Transaction{}, errors.New("invalid contract publication")
+	}
+	return publish(o, []byte{payloadVersionedSmartContract, version}, name, source)
+}
+
+// DeployUnversioned signs a Clarity publication without a language version. Core compiles
+// it with the default version of the epoch that includes it: Clarity 6 in epoch 4.0 and
+// Clarity 7 in epoch 4.1.
+func DeployUnversioned(o Options, name, source string) (Transaction, error) {
+	return publish(o, []byte{payloadSmartContract}, name, source)
+}
+
+// publish signs one contract publication after its payload identifier and optional version.
+func publish(o Options, header []byte, name, source string) (Transaction, error) {
+	if !clarity.ValidContractName(name) || len(source) == 0 || len(source) > 131072 {
 		return Transaction{}, errors.New("invalid contract publication")
 	}
 	for _, c := range []byte(source) {
@@ -115,7 +137,7 @@ func Deploy(o Options, name, source string, version byte) (Transaction, error) {
 			return Transaction{}, errors.New("contract source must be ASCII")
 		}
 	}
-	payload := appendName([]byte{6, version}, name)
+	payload := appendName(header, name)
 	// #nosec G115 -- Contract publication rejects source larger than 131072 bytes.
 	payload = binary.BigEndian.AppendUint32(payload, uint32(len(source)))
 	payload = append(payload, source...)

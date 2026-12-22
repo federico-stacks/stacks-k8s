@@ -1,7 +1,7 @@
 /** Test-only offline oracle for the portable Go protocol subset. */
 import { writeFileSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { Cl, serializeCV, makeSTXTokenTransfer, makeContractCall, makeContractDeploy, signStructuredData, encodeStructuredDataBytes, getAddressFromPrivateKey, privateKeyToPublic } from "@stacks/transactions";
+import { Cl, serializeCV, makeSTXTokenTransfer, makeContractCall, makeContractDeploy, signStructuredData, encodeStructuredDataBytes, getAddressFromPrivateKey, privateKeyToPublic, PayloadType } from "@stacks/transactions";
 import { StackingClient } from "@stacks/stacking";
 
 for (const pkg of ["transactions", "stacking"]) {
@@ -47,12 +47,14 @@ for (let i=1;i<=12;i++) {
  const nonce=i===12?"18446744073709551615":String(i-1), fee=i===12?"18446744073709551615":String(3000+i);
  const network=i%3===0?"mainnet":"testnet";
  const common={senderKey:privateKey,network,nonce:BigInt(nonce),fee:BigInt(fee),postConditionMode:i%2===0?1:2};
- for (const operation of ["transfer","call","deploy"]) {
+ for (const operation of ["transfer","call","deploy","deploy-unversioned"]) {
   const input={operation,privateKey,nonce,fee,version:network==="mainnet"?0:128,chainID:network==="mainnet"?1:2147483648,postConditionMode:common.postConditionMode};
   let tx;
   if(operation==="transfer") { input.postConditionMode=2; Object.assign(input,{recipient:getAddressFromPrivateKey("0".repeat(63)+"101",network)+(i%4===0?".vault":""),amount:i===12?"18446744073709551615":String(i*100),memo:i%2?"stacks-k8s baseline":"🦊"}); tx=await makeSTXTokenTransfer({...common,recipient:input.recipient,amount:BigInt(input.amount),memo:input.memo}); }
   if(operation==="call") { Object.assign(input,{address,contract:"pox-4",function:"stack-stx",args:[uint(i),values[20],{type:9}]}); tx=await makeContractCall({...common,contractAddress:address,contractName:input.contract,functionName:input.function,functionArgs:input.args.map(cv),validateWithAbi:false}); }
   if(operation==="deploy") { Object.assign(input,{contract:"sample",source:"(define-public (hello) (ok u1))\n",clarityVersion:i%6+1}); tx=await makeContractDeploy({...common,contractName:input.contract,codeBody:input.source,clarityVersion:input.clarityVersion}); }
+  // An explicit undefined overrides the SDK's Clarity 4 default and selects the unversioned payload.
+  if(operation==="deploy-unversioned") { Object.assign(input,{contract:"sample",source:"(define-public (hello) (ok u1))\n"}); tx=await makeContractDeploy({...common,contractName:input.contract,codeBody:input.source,clarityVersion:undefined}); if(tx.payload.payloadType!==PayloadType.SmartContract) throw Error("SDK did not build an unversioned publication"); }
   result.transactions.push({input,bytes:tx.serialize(),txid:tx.txid()});
  }
  const domain=Cl.tuple({name:Cl.stringAscii("pox-5-signer"),version:Cl.stringAscii("1.0.0"),"chain-id":Cl.uint(2147483648)});

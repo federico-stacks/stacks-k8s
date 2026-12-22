@@ -194,6 +194,23 @@ func (n *pox5Node) readyManager() {
 	n.sourceFound, n.registered, n.granted = true, true, true
 }
 
+// requireUnversionedManager checks that sent ends with an unversioned direct-signer
+// publication: the empty post-condition count, payload 0x01, name, 4-byte source length
+// and source, with no Clarity version byte. Core rejects every pinned version from 4.1.
+func requireUnversionedManager(t *testing.T, sent []byte, source string) {
+	t.Helper()
+	// Anchoring on the post-condition count keeps a versioned Clarity 1 publication
+	// (0x06 0x01, name) from matching: its 0x01 is the version byte, preceded by 0x06.
+	prefix := append([]byte{0, 0, 0, 0, 1, 13}, "direct-signer"...)
+	at := len(sent) - len(source) - 4 - len(prefix)
+	if at < 0 || !bytes.Equal(sent[at:at+len(prefix)], prefix) ||
+		hex.EncodeToString(sent[at+len(prefix):at+len(prefix)+4]) != fmt.Sprintf("%08x", len(source)) ||
+		!bytes.HasSuffix(sent, []byte(source)) {
+		header := sent[max(0, at-2):min(len(sent), max(0, at)+len(prefix)+4)]
+		t.Fatalf("manager deployment is not an unversioned publication; payload header %x", header)
+	}
+}
+
 func TestPoX5ManagerEnrollmentSequenceUsesIndependentNonceStreams(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run(map[bool]string{false: "separate", true: "shared"}[shared], func(t *testing.T) {
@@ -205,6 +222,7 @@ func TestPoX5ManagerEnrollmentSequenceUsesIndependentNonceStreams(t *testing.T) 
 				t.Fatalf("manager deployment missing: %+v", deployed)
 			}
 			n.source, _ = protocolcontracts.DirectManager(n.holder)
+			requireUnversionedManager(t, n.sent[0].Bytes, n.source)
 			n.sourceFound = true
 			if shared {
 				n.nonce++

@@ -17,8 +17,12 @@ type publicInputs struct {
 
 // deploymentInputs identifies externally retained source without embedding its contents.
 type deploymentInputs struct {
-	ClarityVersion byte   `json:"clarityVersion"`
-	SourceDigest   string `json:"sourceDigest"`
+	// ClarityVersion is effective: pinned, or the active epoch's default when unversioned.
+	ClarityVersion byte            `json:"clarityVersion"`
+	Publication    publicationForm `json:"publication"`
+	// Epoch names the node's active epoch, as Core does, when the deployment was planned.
+	Epoch        string `json:"epoch"`
+	SourceDigest string `json:"sourceDigest"`
 }
 
 // publicInputEvidence excludes credentials, endpoint details and contract source by construction.
@@ -28,7 +32,9 @@ func publicInputEvidence(r submitRequest) *publicInputs {
 	}
 	if r.ContractSource != "" {
 		inputs.Deployment = &deploymentInputs{
-			ClarityVersion: r.deploymentVersion(),
+			ClarityVersion: r.publication.ClarityVersion,
+			Publication:    r.publication.Form,
+			Epoch:          r.publication.Epoch,
 			SourceDigest:   fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(r.ContractSource))),
 		}
 	} else {

@@ -35,6 +35,19 @@ One load-call request is:
 
 A deployment instead supplies `contract` as its name, `contractSource` and optional
 `clarityVersion`; call-count, function and load-shape fields must be absent.
+The publication form follows the node's active epoch, read from `/v2/pox` before
+signing. From epoch 2.1 through 4.0 the publication is versioned: `clarityVersion`,
+or Clarity 4 when omitted, up to the newest version Core accepts in that epoch
+(Clarity 2 in 2.1–2.5, 3 in 3.0–3.2, 4 in 3.3, 5 in 3.4, 6 in 4.0). A newer version,
+the omitted default before 3.3 included, fails before signing; set `clarityVersion`
+there. From epoch 4.1 Core rejects every versioned
+publication, so `clarityVersion` must be omitted: the publication is unversioned and
+Core compiles it as Clarity 7. A supplied `clarityVersion` is always explicit, `0`
+included: outside 1–6 it is invalid, and from 4.1 any value fails before anything is
+signed. Core rejects versioned publications before epoch 2.1, so deployments there
+fail as an unsupported epoch.
+A deployment submitted just before the 4.1 boundary may still be included after it
+and rejected; inspect the account before retrying.
 
 See the [contract-load fixtures](../../examples/experiments/contract-load/README.md)
 for workload shapes. Use [stacks-evidence](../stacks-evidence/README.md) separately
@@ -96,7 +109,8 @@ mechanism: inspect account/transaction state before using that sender again.
 `Started` records the starting nonce, effective controls and variation specification.
 Its `inputs` object contains sender, contract, fee, total timeout and either `call`
 (the fixed base function, writes, reads, payload length and key base) or `deployment`
-(effective Clarity version and `sourceDigest`: `sha256:<hex>` of the exact source
+(effective Clarity version, `publication` (`versioned` or `unversioned`), the active
+`epoch` it was chosen from, and `sourceDigest`: `sha256:<hex>` of the exact source
 bytes). Retain deployment source separately; its digest identifies but cannot
 reconstruct it. Private keys, endpoint details and source text are not emitted.
 `Started.inputs.call.keyBase` is the request base; `Authorized.shape.keyBase` is

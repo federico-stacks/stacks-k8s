@@ -76,6 +76,9 @@ func execute(
 ) (result error) {
 	count := r.Count
 	if r.ContractSource != "" {
+		if r.publication == nil {
+			return errors.New("deployment publication unresolved")
+		}
 		count = 1
 	}
 	// #nosec G115 -- Count is positive and bounded by request validation.

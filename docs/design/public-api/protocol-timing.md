@@ -122,7 +122,7 @@ and compare the intended signer identities and protocol-derived weights, rather 
 inventing weights from spec. Core also [computes signers during epoch 2](https://github.com/stacks-network/stacks-core/blob/f9b022bff5550d1e9938e1f40805ea354381a59e/stackslib/src/chainstate/stacks/db/blocks.rs#L5188-L5203),
 so this observation does not intrinsically require Nakamoto first. Report
 missing/NotAvailableYet as waiting. Manager
-contracts require Clarity 6 and the epoch-4.0 boot trait, so they cannot gate entry
+contracts require Clarity 6 or later and the epoch-4.0 boot trait, so they cannot gate entry
 into that epoch. The pinned [sBTC manifest](../../../operators/network/internal/protocolcontracts/sbtc-contracts.json)
 requires Clarity 3 and can deploy earlier; the [direct manager template](../../../operators/network/internal/protocolcontracts/templates/direct-signer.clar.tmpl)
 uses the new boot trait. [Core language versions](https://github.com/stacks-network/stacks-core/blob/f9b022bff5550d1e9938e1f40805ea354381a59e/clarity-types/src/version.rs#L107-L112)

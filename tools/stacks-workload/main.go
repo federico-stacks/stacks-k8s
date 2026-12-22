@@ -20,7 +20,7 @@ import (
 	"github.com/cylewitruk-stacks/stacks-k8s/libs/stacks/transaction"
 )
 
-// defaultClarityVersion applies when a deployment omits clarityVersion.
+// defaultClarityVersion applies when a deployment omits clarityVersion before epoch 4.1.
 const defaultClarityVersion byte = 4
 
 func main() {
@@ -67,7 +67,8 @@ type submitRequest struct {
 	FeeMicroSTX    uint64 `json:"feeMicroSTX"`
 	Contract       string `json:"contract"`
 	ContractSource string `json:"contractSource,omitempty"`
-	ClarityVersion byte   `json:"clarityVersion,omitempty"`
+	// ClarityVersion is nil when omitted; a supplied value must be a pinnable version, 1 through 6.
+	ClarityVersion *byte  `json:"clarityVersion,omitempty"`
 	Function       string `json:"function,omitempty"`
 	Count          int    `json:"count,omitempty"`
 	Writes         int    `json:"writes,omitempty"`
@@ -85,6 +86,8 @@ type submitRequest struct {
 	DurationSeconds int `json:"durationSeconds,omitempty"`
 	// Variation selects reproducible call shapes, independently of runtime scheduling.
 	Variation *variation `json:"variation,omitempty"`
+	// publication is resolved from the node's active epoch before a deployment executes.
+	publication *publication
 }
 
 // submit authorizes, sends once and observes exact transaction identities.
@@ -108,6 +111,17 @@ func submit(ctx context.Context, request submitRequest, output *json.Encoder) er
 	if err != nil {
 		return err
 	}
+	if request.ContractSource != "" {
+		epoch, err := client.ActiveEpoch(ctx)
+		if err != nil {
+			return err
+		}
+		selected, err := resolvePublication(epoch, request.ClarityVersion)
+		if err != nil {
+			return err
+		}
+		request.publication = &selected
+	}
 	return execute(ctx, client, request, account.Nonce, output)
 }
 
@@ -129,9 +143,12 @@ func validateSubmitRequest(request submitRequest) error {
 			request.PayloadBytes != 0 || request.KeyBase != 0 {
 			return errors.New("contract deployment and load-call fields are mutually exclusive")
 		}
+		if request.ClarityVersion != nil && (*request.ClarityVersion < 1 || *request.ClarityVersion > 6) {
+			return errors.New("clarityVersion must be 1 through 6 when supplied")
+		}
 		return nil
 	}
-	if request.Function == "" || request.Count == 0 || request.ClarityVersion != 0 {
+	if request.Function == "" || request.Count == 0 || request.ClarityVersion != nil {
 		return errors.New("contract call fields are incomplete")
 	}
 	return validateVariation(request)
@@ -148,7 +165,14 @@ func buildTransaction(request submitRequest, nonce uint64, ordinal int) (transac
 		Fee: request.FeeMicroSTX, PostConditionMode: transaction.Allow, PrivateKey: key,
 	}
 	if request.ContractSource != "" {
-		return transaction.Deploy(options, request.Contract, request.ContractSource, request.deploymentVersion())
+		p := request.publication
+		if p == nil {
+			return transaction.Transaction{}, errors.New("deployment publication unresolved")
+		}
+		if p.Form == publicationUnversioned {
+			return transaction.DeployUnversioned(options, request.Contract, request.ContractSource)
+		}
+		return transaction.Deploy(options, request.Contract, request.ContractSource, p.ClarityVersion)
 	}
 	return loadCall(options, request, ordinal)
 }
@@ -184,12 +208,4 @@ func loadCall(options transaction.Options, request submitRequest, ordinal int) (
 		return transaction.Transaction{}, errors.New("contract call requires address.name")
 	}
 	return transaction.Call(options, parts[0], parts[1], request.Function, []clarity.Value{writes, reads})
-}
-
-// deploymentVersion resolves the supported default for deployment construction and evidence.
-func (r submitRequest) deploymentVersion() byte {
-	if r.ClarityVersion == 0 {
-		return defaultClarityVersion
-	}
-	return r.ClarityVersion
 }

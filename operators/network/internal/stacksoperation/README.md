@@ -54,7 +54,8 @@ Nakamoto confirmation, and renewal. Live enrollment throughput, canonical
 prepared signer sets and transition timing require separate Core qualification.
 
 PoX-5 deploys the holder-bound `direct-signer` source under the mounted
-administrator only after native epoch-4 activation, using Clarity 6. It observes
+administrator only after native epoch-4 activation, as an unversioned publication
+(Clarity 6 in epoch 4.0, Clarity 7 from 4.1, which rejects pinned versions). It observes
 exact source, registered consensus key and active grant before direct `stake` or
 `stake-update`. The holder and administrator have distinct process-local nonce
 streams; identical account addresses share the surviving holder stream. Separate

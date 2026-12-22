@@ -233,6 +233,34 @@ func (c *Client) pox(ctx context.Context, tipQuery string) (PoX, error) {
 	return PoX{wire.Contract, *wire.Burn, *wire.Cycle, *wire.Length, threshold, *wire.Next.Prepare}, nil
 }
 
+// ActiveEpoch names the epoch containing the processed Bitcoin height as Core does,
+// such as "Epoch40" or "Epoch41": start height inclusive, end height exclusive.
+func (c *Client) ActiveEpoch(ctx context.Context) (string, error) {
+	var wire struct {
+		Burn   *uint64 `json:"current_burnchain_block_height"`
+		Epochs []struct {
+			ID    string  `json:"epoch_id"`
+			Start *uint64 `json:"start_height"`
+			End   *uint64 `json:"end_height"`
+		} `json:"epochs"`
+	}
+	if e := c.get(ctx, "/v2/pox", &wire); e != nil {
+		return "", e
+	}
+	if wire.Burn == nil {
+		return "", errors.New("incomplete epoch observation")
+	}
+	for _, epoch := range wire.Epochs {
+		if epoch.ID == "" || epoch.Start == nil || epoch.End == nil {
+			return "", errors.New("incomplete epoch observation")
+		}
+		if *epoch.Start <= *wire.Burn && *wire.Burn < *epoch.End {
+			return epoch.ID, nil
+		}
+	}
+	return "", errors.New("no epoch contains the processed Bitcoin height")
+}
+
 // DataVariable decodes a complete serialized contract variable.
 func (c *Client) DataVariable(ctx context.Context, address, contract, name string) (clarity.Value, error) {
 	if e := validateContract(address, contract, name); e != nil {

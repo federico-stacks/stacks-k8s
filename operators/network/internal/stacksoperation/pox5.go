@@ -263,7 +263,9 @@ func (r *StackerRole) offer(
 				if err != nil {
 					return transaction.Transaction{}, err
 				}
-				return transaction.Deploy(options, "direct-signer", source, 6)
+				// Unversioned: PoX-5 is active only from epoch 4.0, whose default is Clarity 6, and
+				// Core rejects every pinned version from 4.1, even for a send crossing activation.
+				return transaction.DeployUnversioned(options, "direct-signer", source)
 			}
 			manager, err := clarity.Principal(input.manager())
 			if err != nil {
