@@ -1,6 +1,7 @@
 # PoX-4 and PoX-5 operation
 
-The supported regtest profile enters epoch 4.0 from its epoch schedule. Its frozen
+The supported regtest profile enters epoch 4.0 from its epoch schedule, and the
+built-in schedule enters epoch 4.1 once the bootstrap gates have completed. Its frozen
 initial cohort enrolls direct stackers for PoX-4, deploys the pinned sBTC contracts
 and registry initialization, then deploys direct PoX-5 managers and enrolls/renews
 those same declared holders. Native inclusion, source and contract-state checks

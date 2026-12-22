@@ -140,6 +140,30 @@ func TestNativeNodeAndSignerIdentityAndFrozenGenesis(t *testing.T) {
 	}
 }
 
+func TestNodeRendersScheduleThroughEpochFourOne(t *testing.T) {
+	p, secrets := nodeFixture()
+	p.Chain.Epochs = append(p.Chain.Epochs, api.Epoch{Name: "4.1", StartHeight: 300})
+	data, err := Node(p, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d nodeDocument
+	if err := toml.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Burnchain.Epochs) != 15 || d.Burnchain.Epochs[14].Name != "4.1" || d.Burnchain.Epochs[14].Height != 300 {
+		t.Fatalf("epoch 4.1 not rendered: %+v", d.Burnchain.Epochs)
+	}
+	p.Chain.Epochs = append(p.Chain.Epochs, api.Epoch{Name: "4.2", StartHeight: 400})
+	if _, err := Node(p, secrets); err == nil {
+		t.Fatal("rendered a schedule beyond epoch 4.1")
+	}
+	p.Chain.Epochs = p.Chain.Epochs[:13]
+	if _, err := Node(p, secrets); err == nil {
+		t.Fatal("rendered a schedule without epoch 4.0")
+	}
+}
+
 func TestOverridesRejectProtectedWritesAndLossyValues(t *testing.T) {
 	p, secrets := nodeFixture()
 	generated, _ := Node(p, secrets)

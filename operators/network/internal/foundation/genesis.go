@@ -33,11 +33,18 @@ var epochNames = []string{
 	"3.3",
 	"3.4",
 	"4.0",
+	"4.1",
 }
+
+// requiredEpochs counts the epochs every schedule declares: through 4.0, which
+// the bootstrap gates require. Epoch 4.1 is optional for schedules, but Stacks
+// nodes from 4.1 on refuse to start without it.
+const requiredEpochs = 14
 
 // DefaultEpochs returns a fresh copy of the supported activation profile.
 func DefaultEpochs() []api.Epoch {
-	heights := []int64{0, 0, 203, 204, 206, 207, 208, 209, 252, 253, 254, 255, 262, 282}
+	// Epoch 4.1 activates at the first height after the bootstrap gates (PrepareWaterfall ends at 299).
+	heights := []int64{0, 0, 203, 204, 206, 207, 208, 209, 252, 253, 254, 255, 262, 282, 300}
 	result := make([]api.Epoch, len(heights))
 	for i, h := range heights {
 		result[i] = api.Epoch{Name: epochNames[i], StartHeight: h}
@@ -46,8 +53,8 @@ func DefaultEpochs() []api.Epoch {
 }
 
 func validateEpochs(epochs []api.Epoch) error {
-	if len(epochs) != len(epochNames) {
-		return fmt.Errorf("complete fourteen-epoch schedule required")
+	if len(epochs) < requiredEpochs || len(epochs) > len(epochNames) {
+		return fmt.Errorf("complete schedule through epoch 4.0 or 4.1 required")
 	}
 	for i, e := range epochs {
 		if e.Name != epochNames[i] || e.StartHeight < 0 || e.StartHeight > math.MaxUint32 ||
@@ -80,6 +87,10 @@ func gates(epochs []api.Epoch, pox api.PoX) ([]api.Gate, error) {
 		secondCycle*l-1 <= enroll5 {
 		return nil, fmt.Errorf("epoch schedule leaves insufficient enrollment and initialization windows")
 	}
+	// The gates initialize the network under epoch 4.0 rules; 4.1 may only follow them.
+	if len(epochs) > requiredEpochs && epochs[requiredEpochs].StartHeight <= secondCycle*l-1 {
+		return nil, fmt.Errorf("epoch 4.1 must activate after the bootstrap gates (height %d)", secondCycle*l-1)
+	}
 	return []api.Gate{
 		{Name: api.GatePrepareBitcoin, BitcoinCeiling: epochs[2].StartHeight},
 		{Name: api.GateEnrollPoX4, BitcoinCeiling: enroll4, TargetCycle: ptr.To(firstCycle)},
@@ -88,6 +99,55 @@ func gates(epochs []api.Epoch, pox api.PoX) ([]api.Gate, error) {
 		{Name: api.GateEnrollPoX5, BitcoinCeiling: enroll5, TargetCycle: ptr.To(secondCycle)},
 		{Name: api.GatePrepareWaterfall, BitcoinCeiling: secondCycle*l - 1, TargetCycle: ptr.To(secondCycle)},
 	}, nil
+}
+
+// declaredEpochs returns the schedule a network declares and the StacksEpochSchedule
+// holding it, if any; without a declaration it is the built-in schedule.
+func declaredEpochs(
+	ctx context.Context,
+	r client.Reader,
+	root *api.StacksNetwork,
+) ([]api.Epoch, *api.StacksEpochSchedule, error) {
+	if root.Spec.EpochScheduleRef != nil {
+		var schedule api.StacksEpochSchedule
+		if err := r.Get(
+			ctx,
+			types.NamespacedName{Namespace: root.Namespace, Name: root.Spec.EpochScheduleRef.Name},
+			&schedule,
+		); err != nil ||
+			schedule.DeletionTimestamp != nil {
+			return nil, nil, fmt.Errorf("epoch schedule unavailable")
+		}
+		return schedule.Spec.Epochs, &schedule, nil
+	}
+	if root.Spec.EpochSchedule != nil {
+		return root.Spec.EpochSchedule.Epochs, nil, nil
+	}
+	return DefaultEpochs(), nil, nil
+}
+
+// finalEpoch names the last epoch of the schedule a network runs: its frozen genesis
+// once captured, so an operator upgrade cannot change it, otherwise the declared one.
+func finalEpoch(
+	ctx context.Context,
+	r client.Reader,
+	root *api.StacksNetwork,
+	frozen *api.StacksGenesis,
+) (string, error) {
+	var epochs []api.Epoch
+	if frozen != nil {
+		epochs = frozen.Spec.Chain.Epochs
+	} else {
+		declared, _, err := declaredEpochs(ctx, r, root)
+		if err != nil {
+			return "", err
+		}
+		epochs = declared
+	}
+	if len(epochs) == 0 {
+		return "", fmt.Errorf("empty epoch schedule")
+	}
+	return epochs[len(epochs)-1].Name, nil
 }
 
 func compileGenesis(
@@ -99,7 +159,6 @@ func compileGenesis(
 	spec := api.StacksGenesisSpec{
 		Chain: api.Chain{
 			Profile: root.Spec.Profile,
-			Epochs:  DefaultEpochs(),
 			PoX:     api.PoX{RewardCycleLength: 20, PrepareLength: 5},
 		},
 		Source: api.GenesisSource{NetworkUID: root.UID},
@@ -107,23 +166,15 @@ func compileGenesis(
 	if spec.Chain.Profile == "" {
 		spec.Chain.Profile = "regtest-pox4-pox5-v1"
 	}
-	if root.Spec.EpochSchedule != nil {
-		spec.Chain.Epochs = root.Spec.EpochSchedule.Epochs
+	epochs, schedule, err := declaredEpochs(ctx, r, root)
+	if err != nil {
+		return spec, err
 	}
-	if root.Spec.EpochScheduleRef != nil {
-		var schedule api.StacksEpochSchedule
-		if err := r.Get(
-			ctx,
-			types.NamespacedName{Namespace: root.Namespace, Name: root.Spec.EpochScheduleRef.Name},
-			&schedule,
-		); err != nil ||
-			schedule.DeletionTimestamp != nil {
-			return spec, fmt.Errorf("epoch schedule unavailable")
-		}
-		spec.Chain.Epochs = schedule.Spec.Epochs
+	spec.Chain.Epochs = epochs
+	if schedule != nil {
 		spec.Source.Dependencies = append(
 			spec.Source.Dependencies,
-			objectref.WithFingerprint(objectref.EpochSchedule(&schedule), Digest(schedule.Spec)),
+			objectref.WithFingerprint(objectref.EpochSchedule(schedule), Digest(schedule.Spec)),
 		)
 	}
 	var snapshot *api.StacksChainstateSnapshot
@@ -146,7 +197,6 @@ func compileGenesis(
 	if root.Spec.Genesis != nil && root.Spec.Genesis.PoX != nil {
 		spec.Chain.PoX = *root.Spec.Genesis.PoX
 	}
-	var err error
 	spec.Bootstrap.Gates, err = gates(spec.Chain.Epochs, spec.Chain.PoX)
 	if err != nil {
 		return spec, err

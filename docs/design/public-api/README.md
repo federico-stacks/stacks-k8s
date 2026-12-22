@@ -149,9 +149,10 @@ fresh baseline progress and contract observations, not readiness of every partic
 
 Bounds: 100 participants per actor kind, 100 stackers, one of each singleton
 maintenance kind, 1000 lifetime instance identities, 1000 accounts/allocations,
-63-character DNS-label participant names, and fourteen quoted supported epochs with
-nondecreasing uint32 heights (first two zero). Amounts obey supported uint64 supply
-limits. Status contains summaries/refs, never keys, signed bytes or logs. The fixed
+63-character DNS-label participant names, and fourteen or fifteen quoted supported epochs
+(through 4.0 or 4.1) with nondecreasing uint32 heights (first two zero). Amounts obey
+supported uint64 supply limits. Status contains summaries/refs, never keys, signed
+bytes or logs. The fixed
 [release observation policy](operations.md#observation-policy) defines polling,
 freshness, heartbeat and progress windows; it is not a per-resource tuning surface.
 Coalesced status heartbeats and CR watches do not promise a latency SLA.

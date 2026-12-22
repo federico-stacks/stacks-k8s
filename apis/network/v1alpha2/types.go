@@ -187,7 +187,7 @@ type Chain struct {
 	// Profile identifies the pinned profile revision.
 	Profile string `json:"profile"`
 	// Epochs contains ordered activation boundaries.
-	// +kubebuilder:validation:MaxItems=14
+	// +kubebuilder:validation:MaxItems=15
 	Epochs []Epoch `json:"epochs"`
 	// PoX contains resolved cycle lengths.
 	PoX PoX `json:"pox"`

@@ -47,6 +47,29 @@ func DefinitionObject(kind api.ParticipantKind) client.Object {
 	}
 }
 
+// stacksRelease names the built-in Stacks node and signer images of one release.
+type stacksRelease struct{ node, signer string }
+
+// stacksReleases maps a schedule's final epoch to its built-in Stacks release. A
+// Stacks release starts only when the schedule declares its latest epoch and does
+// not implement later ones, so the fallback follows the network's schedule: an
+// operator upgrade keeps networks whose frozen schedule ends at 4.0 on 4.0.
+var stacksReleases = map[string]stacksRelease{
+	"4.0": {
+		node:   "ghcr.io/stacks-network/stacks-core:4.0.7",
+		signer: "ghcr.io/stacks-network/stacks-signer:4.0.7",
+	},
+	"4.1": {
+		node:   "ghcr.io/stacks-network/stacks-core:4.1.1",
+		signer: "ghcr.io/stacks-network/stacks-signer:4.1.1",
+	},
+}
+
+// usesStacksRelease reports whether a kind's built-in image follows the epoch schedule.
+func usesStacksRelease(kind api.ParticipantKind) bool {
+	return kind == api.ParticipantStacksNode || kind == api.ParticipantStacksSigner
+}
+
 func branch(kind api.ParticipantKind) string {
 	s := string(kind)
 	if s == "" {
@@ -163,7 +186,9 @@ func fill(dst, defaults map[string]any) {
 }
 
 // Compose applies explicit root, definition and entry values before profile fallbacks.
-func Compose(root *api.StacksNetwork, entry api.Participant, source any) (api.Configuration, error) {
+// finalEpoch names the last epoch of the network's schedule; it selects the built-in
+// Stacks node and signer images and is ignored for other kinds.
+func Compose(root *api.StacksNetwork, entry api.Participant, source any, finalEpoch string) (api.Configuration, error) {
 	key := branch(entry.Kind)
 	if DefinitionObject(entry.Kind) == nil {
 		return api.Configuration{}, fmt.Errorf("unsupported participant kind")
@@ -213,13 +238,19 @@ func Compose(root *api.StacksNetwork, entry api.Participant, source any) (api.Co
 	}
 	switch entry.Kind {
 	case api.ParticipantBitcoinNode, api.ParticipantStacksNode, api.ParticipantStacksSigner:
-		image := "ghcr.io/stacks-network/stacks-core:4.0.5"
-		//nolint:exhaustive // The outer switch restricts this branch to actor kinds.
-		switch entry.Kind {
-		case api.ParticipantBitcoinNode:
-			image = "bitcoin/bitcoin:31.1"
-		case api.ParticipantStacksSigner:
-			image = "ghcr.io/stacks-network/stacks-signer:4.0.5"
+		image := "bitcoin/bitcoin:31.1"
+		if usesStacksRelease(entry.Kind) {
+			release, ok := stacksReleases[finalEpoch]
+			if !ok {
+				return api.Configuration{}, fmt.Errorf(
+					"no built-in Stacks release for a schedule ending at epoch %q",
+					finalEpoch,
+				)
+			}
+			image = release.node
+			if entry.Kind == api.ParticipantStacksSigner {
+				image = release.signer
+			}
 		}
 		fill(out, map[string]any{"image": image, "imagePullPolicy": string(corev1.PullIfNotPresent)})
 		storage, _ := out["storage"].(map[string]any)

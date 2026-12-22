@@ -54,6 +54,7 @@ The window does not guarantee their inclusion rate.
 | EnrollPoX5: actual epoch 4.0 boot state and PoX-5 tip RPC after 282; managers and exact cycle-15 enrollment | Permit confirmation blocks through 294 until enrollment is observed. The contract's next-cycle edit cutoff is 295 exclusive; do not substitute the later Core prepare boundary. |
 | PrepareWaterfall: canonical prepared cycle-15 signer set | Permit Core prepare 296..299; hold at 299 until the prepared set is observed, then allow signing/waterfall boundary 300. |
 | Running: fresh canonical transaction inclusion and intended cohort production after 300 | Release bootstrap ceilings; continue maintenance. Merely seeing pox-5 in RPC is insufficient. |
+| Epoch 4.1 (built-in schedule): activates at 300, after every gate | No gate. Bootstrap completes under 4.0 rules; cycle 15's reward set is prepared under 4.0, cycle 16's (prepare 315..319) is the first prepared under 4.1. |
 
 Bitcoin reaching an activation height does not prove that a Stacks tenure has
 instantiated that epoch. During PoX-5 enrollment, keep the remaining confirmation

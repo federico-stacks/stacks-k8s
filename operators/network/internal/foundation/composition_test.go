@@ -1,6 +1,7 @@
 package foundation
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,7 +10,9 @@ import (
 	common "github.com/cylewitruk-stacks/stacks-k8s/apis/network/common/v1alpha2"
 	stacks "github.com/cylewitruk-stacks/stacks-k8s/apis/network/stacks/v1alpha2"
 	api "github.com/cylewitruk-stacks/stacks-k8s/apis/network/v1alpha2"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestBitcoinProductionScheduleDefaultAndExplicitSources(t *testing.T) {
@@ -40,6 +43,7 @@ func TestBitcoinProductionScheduleDefaultAndExplicitSources(t *testing.T) {
 				&api.StacksNetwork{},
 				api.Participant{Kind: api.ParticipantBitcoinBlockProduction},
 				tc.input,
+				"",
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -51,16 +55,19 @@ func TestBitcoinProductionScheduleDefaultAndExplicitSources(t *testing.T) {
 	}
 }
 
-func TestActorImageDefaultsUseCurrentOfficialReleases(t *testing.T) {
+func TestActorImageDefaultsFollowTheScheduleFinalEpoch(t *testing.T) {
 	for _, tc := range []struct {
-		kind api.ParticipantKind
-		want string
+		kind       api.ParticipantKind
+		finalEpoch string
+		want       string
 	}{
-		{api.ParticipantBitcoinNode, "bitcoin/bitcoin:31.1"},
-		{api.ParticipantStacksNode, "ghcr.io/stacks-network/stacks-core:4.0.5"},
-		{api.ParticipantStacksSigner, "ghcr.io/stacks-network/stacks-signer:4.0.5"},
+		{api.ParticipantBitcoinNode, "", "bitcoin/bitcoin:31.1"},
+		{api.ParticipantStacksNode, "4.1", "ghcr.io/stacks-network/stacks-core:4.1.1"},
+		{api.ParticipantStacksSigner, "4.1", "ghcr.io/stacks-network/stacks-signer:4.1.1"},
+		{api.ParticipantStacksNode, "4.0", "ghcr.io/stacks-network/stacks-core:4.0.7"},
+		{api.ParticipantStacksSigner, "4.0", "ghcr.io/stacks-network/stacks-signer:4.0.7"},
 	} {
-		got, err := Compose(&api.StacksNetwork{}, api.Participant{Kind: tc.kind}, nil)
+		got, err := Compose(&api.StacksNetwork{}, api.Participant{Kind: tc.kind}, nil, tc.finalEpoch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +82,65 @@ func TestActorImageDefaultsUseCurrentOfficialReleases(t *testing.T) {
 			image = got.StacksSigner.Image
 		}
 		if image == nil || *image != tc.want {
-			t.Fatalf("%s default image: got %v, want %s", tc.kind, image, tc.want)
+			t.Fatalf("%s default image through %q: got %v, want %s", tc.kind, tc.finalEpoch, image, tc.want)
+		}
+	}
+	for _, final := range []string{"", "3.4", "4.2"} {
+		if _, err := Compose(
+			&api.StacksNetwork{},
+			api.Participant{Kind: api.ParticipantStacksNode},
+			nil,
+			final,
+		); err == nil {
+			t.Fatalf("schedule ending at %q selected a built-in Stacks release", final)
+		}
+	}
+}
+
+func TestFinalEpochPrefersTheFrozenSchedule(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	_ = api.AddToScheme(scheme)
+	reader := fake.NewClientBuilder().WithScheme(scheme).Build()
+	root := &api.StacksNetwork{}
+	got, err := finalEpoch(ctx, reader, root, nil)
+	if err != nil || got != "4.1" {
+		t.Fatalf("built-in schedule: got %q, %v", got, err)
+	}
+	root.Spec.EpochSchedule = &api.StacksEpochScheduleSpec{Epochs: DefaultEpochs()[:14]}
+	if got, err = finalEpoch(ctx, reader, root, nil); err != nil || got != "4.0" {
+		t.Fatalf("declared schedule: got %q, %v", got, err)
+	}
+	// A network frozen under an earlier built-in schedule keeps its release on upgrade.
+	frozen := &api.StacksGenesis{Spec: api.StacksGenesisSpec{Chain: api.Chain{Epochs: DefaultEpochs()[:14]}}}
+	if got, err = finalEpoch(ctx, reader, &api.StacksNetwork{}, frozen); err != nil || got != "4.0" {
+		t.Fatalf("frozen schedule: got %q, %v", got, err)
+	}
+	root = &api.StacksNetwork{Spec: api.StacksNetworkSpec{EpochScheduleRef: &common.NameRef{Name: "missing"}}}
+	if _, err = finalEpoch(ctx, reader, root, nil); err == nil {
+		t.Fatal("missing epoch schedule resolved")
+	}
+	// The reconciler composes signers of a frozen network from its genesis, not the built-in schedule.
+	r := Reconciler{Client: reader, Reader: reader, Scheme: scheme}
+	entry := api.Participant{
+		Name:       "signer",
+		Kind:       api.ParticipantStacksSigner,
+		Definition: api.Definition{Inline: &api.Configuration{StacksSigner: &stacks.StacksSignerSpec{}}},
+	}
+	instance := &api.StacksNetworkParticipant{}
+	for _, tc := range []struct {
+		frozen *api.StacksGenesis
+		want   string
+	}{
+		{nil, "ghcr.io/stacks-network/stacks-signer:4.1.1"},
+		{frozen, "ghcr.io/stacks-network/stacks-signer:4.0.7"},
+	} {
+		c, err := r.compose(ctx, reader, &api.StacksNetwork{}, entry, instance, tc.frozen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ptr.Deref(c.configuration.StacksSigner.Image, ""); got != tc.want {
+			t.Fatalf("composed signer image: got %s, want %s", got, tc.want)
 		}
 	}
 }
@@ -104,7 +169,7 @@ func TestCompositionPrecedenceAndAlternatives(t *testing.T) {
 		ActorFields: common.ActorFields{Image: ptr.To("definition-image")},
 		Peers:       &common.Peers{NodeRefs: ptr.To([]common.NameRef{{Name: "peer"}})},
 	}
-	result, err := Compose(root, entry, source)
+	result, err := Compose(root, entry, source, "4.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +202,45 @@ func TestGateWindows(t *testing.T) {
 	bad[5].Name = "4.0"
 	if validateEpochs(bad) == nil {
 		t.Fatal("accepted unordered epochs")
+	}
+}
+
+func TestSchedulesEndAtEpochFourZeroOrFourOne(t *testing.T) {
+	pox := api.PoX{RewardCycleLength: 20, PrepareLength: 5}
+	defaults := DefaultEpochs()
+	if len(defaults) != 15 || defaults[14].Name != "4.1" || defaults[14].StartHeight != 300 {
+		t.Fatalf("default schedule does not end at epoch 4.1 after the bootstrap gates: %+v", defaults)
+	}
+	if _, err := gates(defaults, pox); err != nil {
+		t.Fatalf("default schedule rejected: %v", err)
+	}
+	// Schedules through 4.0 remain valid for 4.0.x nodes.
+	if _, err := gates(DefaultEpochs()[:14], pox); err != nil {
+		t.Fatalf("schedule through 4.0 rejected: %v", err)
+	}
+	if validateEpochs(DefaultEpochs()[:13]) == nil {
+		t.Fatal("accepted a schedule without epoch 4.0")
+	}
+	if validateEpochs(append(DefaultEpochs(), api.Epoch{Name: "4.2", StartHeight: 400})) == nil {
+		t.Fatal("accepted an epoch beyond 4.1")
+	}
+	renamed := DefaultEpochs()
+	renamed[14].Name = "4.2"
+	if validateEpochs(renamed) == nil {
+		t.Fatal("accepted an unsupported final epoch")
+	}
+	early := DefaultEpochs()
+	early[14].StartHeight = 281
+	if validateEpochs(early) == nil {
+		t.Fatal("accepted epoch 4.1 before 4.0")
+	}
+	// 4.1 must follow the last bootstrap gate (PrepareWaterfall, ceiling 299).
+	for height, ok := range map[int64]bool{282: false, 299: false, 300: true, 1000: true} {
+		epochs := DefaultEpochs()
+		epochs[14].StartHeight = height
+		if _, err := gates(epochs, pox); (err == nil) != ok {
+			t.Fatalf("epoch 4.1 at %d: error=%v, want accepted=%v", height, err, ok)
+		}
 	}
 }
 
@@ -178,7 +282,7 @@ func TestExplicitEmptyListClearsInheritedSeeds(t *testing.T) {
 			StacksNode: &stacks.StacksNodeSpec{Peers: &common.Peers{NodeRefs: ptr.To([]common.NameRef{})}},
 		},
 	}
-	result, err := Compose(root, entry, source)
+	result, err := Compose(root, entry, source, "4.1")
 	if err != nil {
 		t.Fatal(err)
 	}

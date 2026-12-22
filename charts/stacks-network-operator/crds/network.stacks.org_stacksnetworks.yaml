@@ -329,7 +329,9 @@ spec:
                 description: EpochSchedule supplies inline schedule inputs.
                 properties:
                   epochs:
-                    description: Epochs are complete, ordered and nondecreasing.
+                    description: |-
+                      Epochs are complete, ordered and nondecreasing. A schedule ends at epoch
+                      4.0 or 4.1; Stacks nodes from 4.1 on require the 4.1 entry.
                     items:
                       description: Epoch selects one supported protocol boundary.
                       properties:
@@ -350,6 +352,7 @@ spec:
                           - "3.3"
                           - "3.4"
                           - "4.0"
+                          - "4.1"
                           type: string
                         startHeight:
                           description: StartHeight is the activation burn height.
@@ -361,16 +364,18 @@ spec:
                       - name
                       - startHeight
                       type: object
-                    maxItems: 14
+                    maxItems: 15
                     minItems: 14
                     type: array
                     x-kubernetes-list-type: atomic
                     x-kubernetes-validations:
                     - message: epochs must be in supported order
                       rule: self.map(e, e.name) == ['1.0','2.0','2.05','2.1','2.2','2.3','2.4','2.5','3.0','3.1','3.2','3.3','3.4','4.0']
+                        || self.map(e, e.name) == ['1.0','2.0','2.05','2.1','2.2','2.3','2.4','2.5','3.0','3.1','3.2','3.3','3.4','4.0','4.1']
                     - message: epoch heights must be ordered with first two zero
                       rule: '[0,1,2,3,4,5,6,7,8,9,10,11,12].all(i, self[i].startHeight
-                        <= self[i+1].startHeight) && self[0].startHeight == 0 && self[1].startHeight
+                        <= self[i+1].startHeight) && (size(self) < 15 || self[13].startHeight
+                        <= self[14].startHeight) && self[0].startHeight == 0 && self[1].startHeight
                         == 0'
                 required:
                 - epochs

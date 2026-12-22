@@ -215,7 +215,7 @@ func TestStaleDefaultAccountCacheHitFailsFreshAdmission(t *testing.T) {
 			}
 			// pass composes and validates as at admission (cached reader) or freeze (fresh reader).
 			pass := func(reader client.Reader) (*candidate, error) {
-				c, err := r.compose(ctx, reader, root, entry, instance)
+				c, err := r.compose(ctx, reader, root, entry, instance, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

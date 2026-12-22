@@ -188,7 +188,7 @@ type PoX struct {
 // Epoch selects one supported protocol boundary.
 type Epoch struct {
 	// Name identifies the protocol epoch as a string.
-	// +kubebuilder:validation:Enum="1.0";"2.0";"2.05";"2.1";"2.2";"2.3";"2.4";"2.5";"3.0";"3.1";"3.2";"3.3";"3.4";"4.0"
+	// +kubebuilder:validation:Enum="1.0";"2.0";"2.05";"2.1";"2.2";"2.3";"2.4";"2.5";"3.0";"3.1";"3.2";"3.3";"3.4";"4.0";"4.1"
 	Name string `json:"name"`
 	// StartHeight is the activation burn height.
 	// +kubebuilder:validation:Minimum=0
@@ -198,12 +198,13 @@ type Epoch struct {
 
 // StacksEpochScheduleSpec contains the complete immutable activation schedule.
 type StacksEpochScheduleSpec struct {
-	// Epochs are complete, ordered and nondecreasing.
+	// Epochs are complete, ordered and nondecreasing. A schedule ends at epoch
+	// 4.0 or 4.1; Stacks nodes from 4.1 on require the 4.1 entry.
 	// +kubebuilder:validation:MinItems=14
-	// +kubebuilder:validation:MaxItems=14
+	// +kubebuilder:validation:MaxItems=15
 	// +listType=atomic
-	// +kubebuilder:validation:XValidation:rule="self.map(e, e.name) == ['1.0','2.0','2.05','2.1','2.2','2.3','2.4','2.5','3.0','3.1','3.2','3.3','3.4','4.0']",message="epochs must be in supported order"
-	// +kubebuilder:validation:XValidation:rule="[0,1,2,3,4,5,6,7,8,9,10,11,12].all(i, self[i].startHeight <= self[i+1].startHeight) && self[0].startHeight == 0 && self[1].startHeight == 0",message="epoch heights must be ordered with first two zero"
+	// +kubebuilder:validation:XValidation:rule="self.map(e, e.name) == ['1.0','2.0','2.05','2.1','2.2','2.3','2.4','2.5','3.0','3.1','3.2','3.3','3.4','4.0'] || self.map(e, e.name) == ['1.0','2.0','2.05','2.1','2.2','2.3','2.4','2.5','3.0','3.1','3.2','3.3','3.4','4.0','4.1']",message="epochs must be in supported order"
+	// +kubebuilder:validation:XValidation:rule="[0,1,2,3,4,5,6,7,8,9,10,11,12].all(i, self[i].startHeight <= self[i+1].startHeight) && (size(self) < 15 || self[13].startHeight <= self[14].startHeight) && self[0].startHeight == 0 && self[1].startHeight == 0",message="epoch heights must be ordered with first two zero"
 	Epochs []Epoch `json:"epochs"`
 }
 

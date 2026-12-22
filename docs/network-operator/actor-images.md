@@ -102,6 +102,12 @@ rollouts:
 | `spec.participants[*].overrides.image` | One actor instance |
 | Reusable actor definition `spec.image` | Selected instances using that definition |
 
+Without a selected image, Stacks nodes and signers use the official release matching
+the network's epoch schedule: 4.1.1 for a schedule ending at epoch 4.1, 4.0.7 for one
+ending at 4.0. Once genesis is frozen its schedule decides, so an operator upgrade
+keeps existing networks on a release their schedule can run. A newer default within
+that line still rolls actors that select no image; select images to stay on a release.
+
 The heterogeneous participant's `kind` selects the override schema. Preserve its
 name, kind and definition/inline source when changing only the image. Edit
 `StacksNetwork/network` in the selected namespace, not generated participant

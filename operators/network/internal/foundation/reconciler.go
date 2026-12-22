@@ -413,7 +413,7 @@ func (r *Reconciler) reconcileTopology(ctx context.Context, req ctrl.Request) (c
 			}
 			return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 		}
-		c, err := r.compose(ctx, r.Client, &root, entry, instance)
+		c, err := r.compose(ctx, r.Client, &root, entry, instance, frozen)
 		if err != nil {
 			issue(reasonInputsUnavailable, fmt.Sprintf("%s: %v", entry.Name, err))
 			if err := r.participantStatus(
@@ -714,7 +714,8 @@ func (r *Reconciler) reconcileTopology(ctx context.Context, req ctrl.Request) (c
 			p.Status.Admission.PolicyDigest != Digest(c.configuration) {
 			return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 		}
-		current, err := r.compose(ctx, r.Reader, &root, entry, &p)
+		// Genesis is not frozen yet: the uncached read re-resolves the declared schedule.
+		current, err := r.compose(ctx, r.Reader, &root, entry, &p, nil)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -914,9 +915,16 @@ func (r *Reconciler) compose(
 	root *api.StacksNetwork,
 	entry api.Participant,
 	instance *api.StacksNetworkParticipant,
+	frozen *api.StacksGenesis,
 ) (*candidate, error) {
 	var input any
 	var err error
+	var final string
+	if usesStacksRelease(entry.Kind) {
+		if final, err = finalEpoch(ctx, reader, root, frozen); err != nil {
+			return nil, err
+		}
+	}
 	var source api.Source
 	var owner client.Object = instance
 	if entry.Definition.Ref != nil {
@@ -946,7 +954,7 @@ func (r *Reconciler) compose(
 		return nil, err
 	}
 	source.Digest = Digest(input)
-	config, err := Compose(root, entry, input)
+	config, err := Compose(root, entry, input, final)
 	if err != nil {
 		return nil, err
 	}

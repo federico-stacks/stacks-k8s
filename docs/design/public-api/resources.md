@@ -114,10 +114,17 @@ spec:
     - {name: "3.3", startHeight: 255}
     - {name: "3.4", startHeight: 262}
     - {name: "4.0", startHeight: 282}
+    - {name: "4.1", startHeight: 300}
 ```
 
 Spec is immutable. All names occur once in supported protocol order; heights are
-nondecreasing, not strictly increasing, because initial epochs share height zero. Epoch names
+nondecreasing, not strictly increasing, because initial epochs share height zero.
+A schedule ends at epoch 4.0 or 4.1. Stacks nodes from 4.1 on refuse to start without
+the 4.1 entry (stacks-core requires its release epoch in the configured list); 4.0.x
+nodes accept it but must not reach its height, so run them with a schedule that ends
+at 4.0. Without selected images, the operator runs the release matching the schedule.
+Bootstrap runs under 4.0 rules: epoch 4.1 must activate after the last
+bootstrap gate (PrepareWaterfall), which the built-in schedule does at 300. Epoch names
 are strings, not floating-point numbers (`2.05` must not become `2.5`). The schedule
 controller validates structural rules and publishes `status.digest` and `Ready`. It creates no
 workload and performs no RPC. Referencing networks copy its contents at freeze; deleting the

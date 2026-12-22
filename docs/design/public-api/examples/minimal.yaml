@@ -43,6 +43,8 @@ spec:
     startHeight: 162
   - name: '4.0'
     startHeight: 182
+  - name: '4.1'
+    startHeight: 200
 ---
 apiVersion: stacks.stacks.org/v1alpha2
 kind: StacksAccount
@@ -370,8 +372,8 @@ spec:
         effect: NoSchedule
     images:
       bitcoin: bitcoin/bitcoin:31.1
-      stacksNode: ghcr.io/stacks-network/stacks-core:4.0.5
-      stacksSigner: ghcr.io/stacks-network/stacks-signer:4.0.5
+      stacksNode: ghcr.io/stacks-network/stacks-core:4.1.1
+      stacksSigner: ghcr.io/stacks-network/stacks-signer:4.1.1
     storage:
       size: 2Gi
       retainOnDelete: false

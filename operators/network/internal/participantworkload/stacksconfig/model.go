@@ -223,7 +223,8 @@ func Node(p NodeParameters, secrets NodeSecrets) ([]byte, error) {
 		secrets.EventToken == "" {
 		return nil, fmt.Errorf("incomplete managed node endpoints or credentials")
 	}
-	if len(p.Chain.Epochs) != 14 || p.Chain.PoX.PrepareLength < 1 ||
+	// The frozen genesis was validated on admission: a schedule through 4.0 or through 4.1.
+	if n := len(p.Chain.Epochs); n < 14 || n > 15 || p.Chain.PoX.PrepareLength < 1 ||
 		p.Chain.PoX.PrepareLength >= p.Chain.PoX.RewardCycleLength ||
 		p.Chain.Contracts.Deployer == "" {
 		return nil, fmt.Errorf("incomplete frozen genesis")

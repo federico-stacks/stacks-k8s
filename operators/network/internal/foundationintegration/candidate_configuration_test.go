@@ -151,7 +151,7 @@ func verifyCandidateConfigurationGate(
 		func(_ context.Context, in foundation.CandidateConfiguration, name string) (bool, error) {
 			if in.Root.Status.GenesisRef != nil ||
 				in.Participants[name].Status.Admission.Configuration.StacksNode.Config == nil ||
-				len(in.Genesis.Chain.Epochs) != 14 {
+				len(in.Genesis.Chain.Epochs) != len(foundation.DefaultEpochs()) {
 				t.Fatal("candidate validation did not receive complete public pre-freeze inputs")
 			}
 			calls++
